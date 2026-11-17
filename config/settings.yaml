@@ -1,0 +1,75 @@
+# news-reels settings. Override the file with NEWSREELS_SETTINGS=<path>.
+# Relative paths are resolved from the repository root.
+
+paths:
+  runs: runs
+  news_pipeline: C:\Repos\news-pipeline        # article extractor + feed discovery (imported as a library)
+  news_media_agent: C:\Repos\news-media-agent  # photo/video agent (driven through its tools.py)
+  media_python: python                         # interpreter that has news-media-agent's requirements
+
+stories: 3          # reels per run
+reserves: 3         # extra stories the scout ranks, used when a story cannot be researched
+
+agents:
+  cli: copilot      # GitHub Copilot CLI, run non-interactively (copilot -p)
+  model: null       # null = Copilot CLI default
+  timeout_min: {scout: 15, research: 25, media: 45, script: 10, review: 6}
+
+concurrency:        # how many stories may be in each stage at once
+  research: 3
+  media: 2
+  voice: 2
+  render: 1
+
+search:
+  engines: [bing, gdelt, feeds]   # bing = news-media-agent's browser search; gdelt = api.gdeltproject.org
+  since: 2d         # time window for discovery and searches
+  gdelt_min_interval_s: 5.5   # GDELT asks for at most one request every 5 seconds
+  gdelt_cooldown_s: 180       # after a 429, skip GDELT for this long
+  max_results: 25
+
+research:
+  min_sources: 3      # good (non-thin) articles the dossier must cite
+  min_outlets: 3      # distinct publishers among them
+  min_facts: 5
+  max_attempts: 2     # researcher runs per story before falling back to a reserve story
+
+media:
+  min_items: 4        # usable photos + clips before the supervisor stops asking for more
+  max_followups: 2
+
+script:
+  min_words: 50       # 20-30 s at ~150-165 words per minute
+  max_words: 75
+  min_voice_s: 17     # measured narration length (the script is sent back until it fits)
+  max_voice_s: 28.5
+  max_hook_words: 14
+  max_onscreen_words: 5
+  min_beats: 2
+  max_beats: 4
+  max_attempts: 3
+
+voice:
+  provider: edge                      # edge (neural, word timings) | sapi (offline Windows voice)
+  voice: en-US-AndrewMultilingualNeural
+  rate: "+8%"
+  loudness_lufs: -14
+
+render:
+  engine: remotion    # remotion | ffmpeg
+  fallback: ffmpeg    # used when the main engine fails; null to disable
+  fps: 30
+  width: 1080
+  height: 1920
+  tail_s: 0.8         # silent hold after the narration ends
+  concurrency: 4      # Remotion render threads
+  min_duration_s: 18
+  max_duration_s: 32
+  review_agent: true  # an agent looks at a contact sheet of the finished reel
+  max_revisions: 1    # if the reviewer fails a reel, rewrite the script with its notes this many times
+
+brand:
+  name: NewsBuddy
+  handle: "@newsbuddy"
+  accent: "#FFD400"
+  accent_text: "#111111"

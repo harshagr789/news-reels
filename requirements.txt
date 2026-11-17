@@ -1,0 +1,6 @@
+PyYAML>=6.0
+requests>=2.31
+edge-tts>=7.0
+pytest>=8
+# news-pipeline is imported as a library (paths.news_pipeline); install its requirements too:
+#   pip install -r ..\news-pipeline\requirements.txt

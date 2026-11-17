@@ -1,0 +1,146 @@
+# news-reels
+
+Give it an **area** ("India technology", "US politics", "cricket"). It picks the 3 strongest stories,
+researches each one from several outlets, collects photos and official video, writes a 20-30 second
+script, voices it, and renders an animated 1080x1920 reel with word-by-word captions, ready for
+Instagram Reels / YouTube Shorts.
+
+```powershell
+python -m newsreels run "India technology"            # 3 reels
+python -m newsreels run "ISRO" --stories 1 --since 1d  # 1 reel, last 24 h
+```
+
+The thinking is done by **GitHub Copilot CLI** agents (`copilot -p`), each allowed to run only its
+stage's tools. Everything else is plain Python, so each step can be tuned or replaced on its own.
+
+## Pipeline
+
+```
+area ──► 1a SCOUT ──► stories.json (3 picks + reserves)
+              │
+              ├─► story 1 ─┐
+              ├─► story 2 ─┼─ in parallel, each:
+              └─► story 3 ─┘
+                   1b RESEARCH  agent: search -> fetch -> replace failed sources -> dossier.json
+                   2  MEDIA     agent: news-media-agent (photos + official clips) + supervisor follow-ups
+                   3  SCRIPT    agent: script.json (hook, beats, question), checked against the dossier
+                   4a VOICE     edge-tts neural voice + exact word timings, loudness -14 LUFS
+                   4b TIMELINE  timeline.json: segments, media, onscreen text, caption chunks
+                   4c RENDER    Remotion template (ffmpeg fallback) -> render/reel.mp4
+                   4d QC        duration, resolution, black frames, loudness, contact sheet, reviewer agent
+```
+
+If a story fails at any stage (too few sources, invalid script after retries...), the worker drops
+it and takes the next reserve story, so a run still ends with the number of reels you asked for.
+
+| Stage | Agent? | Tools it may run | Output (in the story folder) | Quality gate |
+|---|---|---|---|---|
+| scout | yes | `nr search`, `nr check-stories` | `_scout/stories.json` (run folder) | seed URLs must come from a real search, 2+ outlets per story |
+| research | yes | `nr search/fetch/sources/read/check-dossier` | `dossier.json`, `research/` | 3+ full articles from 3+ outlets; numbers must appear in cited articles; fact status recomputed (2+ outlets = confirmed) |
+| media | yes | `nm ...` (news-media-agent tools) | `media/`, `media_index.json` | supervisor: 4+ kept photos/clips and `finish` called, else up to 2 follow-ups naming the uncovered shots (asks for official clips when material is thin) |
+| script | yes | `nr dossier/media/check-script` | `script.json` | 50-75 words, hook <= 14 words, every claim cites facts, numbers match facts, single-source facts attributed, outro is a question, valid media ids; then the narration is synthesized and measured (17-28.5 s) and sent back if it doesn't fit |
+| voice | no | | `audio/voiceover.wav`, `audio/words.json` | |
+| timeline | no | | `timeline.json` | |
+| render | no | | `render/reel.mp4` (or `reel.ffmpeg.mp4`) | |
+| qc | reviewer | file view + write `render/review.json` | `render/*.qc.json`, `cover.jpg`, `captions.srt`, contact sheet | 18-32 s, 1080x1920, audio, < 0.5 s black, loudness ±3 LU; if the reviewer agent fails the reel, its notes go back to the scriptwriter once (`render.max_revisions`) and the earlier reel is kept as `reel.revN.mp4` |
+
+Each stage stores a fingerprint of its inputs in `state.json`; re-running skips stages whose inputs
+did not change. Re-run one stage after a tweak:
+
+```powershell
+python -m newsreels story runs\<run>\stories\01_<slug> --only script     # rewrite the script
+python -m newsreels story runs\<run>\stories\01_<slug> --from voice      # re-voice and re-render
+python -m newsreels render runs\<run>\stories\01_<slug> --engine both    # Remotion vs ffmpeg
+python -m newsreels resume runs\<run>                                    # continue an interrupted run
+python -m newsreels status runs\<run>                                    # writes and prints report.md
+```
+
+## Run folder
+
+```
+runs/2026-11-17_1945_india-technology/
+  run.json  report.md  pipeline.log
+  _scout/   candidates.txt  feeds.json  stories.json
+  _search/  seen.jsonl              every URL any search/fetch returned (agents can't invent URLs)
+  stories/01_<slug>/
+    story.json  state.json  dossier.json  media_index.json  script.json  timeline.json
+    research/   articles/*.json (news-pipeline schema)  sources.md  links_*.txt
+    media/      <date>_<slug>/ images/ clips/ clips_9x16/ manifest.json credits.txt  (news-media-agent)
+    audio/      voiceover.wav  words.json
+    render/     reel.mp4  cover.jpg  captions.srt  reel.contact.jpg  reel.qc.json  review.json
+    logs/       research.log  media.log  script.log  review.log  render-remotion.log
+```
+
+## Setup (Windows, once)
+
+```powershell
+cd C:\Repos\news-reels
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt -r ..\news-pipeline\requirements.txt
+.\.venv\Scripts\python.exe -m playwright install chromium chromium-headless-shell   # browser fallback for blocked pages
+cd remotion; npm install; cd ..
+.\.venv\Scripts\python.exe -m newsreels doctor
+```
+
+Also needed: Copilot CLI signed in (`copilot`), FFmpeg on PATH, and
+[news-media-agent](../news-media-agent) set up (its own `python` with its requirements). Paths are in
+`config/settings.yaml`.
+
+## Reused projects
+
+- **news-pipeline** is imported as a library: feed discovery (`discover`) and the article extractor
+  with its headless-browser fallback (`fetch_links`). Its article JSON schema is kept as is.
+- **news-media-agent** is driven unchanged through its `tools.py` (as the `nm` command) by a Copilot
+  CLI agent that follows its `news-media` skill, with a brief built from the dossier instead of a single
+  URL. Each story gets its own `NEWSMEDIA_OUT` and browser profile, so stories run in parallel.
+
+## Search engines
+
+`nr search` combines **Bing News** (through news-media-agent's browser tool), **GDELT** (free API over
+thousands of outlets; it rate-limits shared IPs, so the pipeline cools down for 3 minutes after a 429),
+and the **news-pipeline feeds**. Choose engines in `search.engines`.
+
+## Rendering
+
+- **Remotion** (`remotion/src/NewsReel.tsx`): brand bar and progress bar, "JUST IN" hook, spring-animated
+  headline words with an accent box, Ken Burns motion on photos, blurred fill for landscape photos,
+  looping clips, cross-fades, word-by-word captions with the spoken word highlighted, credits, sources
+  line on the outro, and a follow card. Text stays clear of Instagram's bottom 20% and right edge.
+  Preview the template with `cd remotion; npx remotion studio`.
+  Remotion is free for individuals and companies with up to 3 employees; larger companies need a
+  [company license](https://www.remotion.dev/license).
+- **ffmpeg** fallback (`render.py`): the same timeline with zoompan motion and ASS captions. Simpler,
+  but needs only FFmpeg. `--engine both` renders both for comparison.
+
+## Voice
+
+`voice.provider: edge` uses Microsoft Edge's neural voices through `edge-tts` (online, free) and gets
+word timings from the engine, so captions use the script's exact words. `sapi` is an offline fallback
+(Windows voice, estimated timings). The final mix is normalised to -14 LUFS.
+
+## Rights
+
+Photos/clips with rights `official` and `cc` are usable with credit (credits are burned in and listed in
+`media/.../credits.txt`); anything else is listed under `rights_to_review` in the QC file. Articles are
+copyrighted; they are used as research input only and `runs/` is git-ignored.
+
+## Tuning points
+
+| Want to change | Where |
+|---|---|
+| how stories are picked | `.github/skills/news-scout/SKILL.md` |
+| research depth, source rules | `.github/skills/news-researcher/SKILL.md`, `research.*` in settings |
+| media choices | news-media-agent's skill + `MEDIA_PROMPT` in `newsreels/media.py`, `media.*` |
+| script style, length | `.github/skills/reel-scriptwriter/SKILL.md`, `script.*` |
+| voice | `voice.*` |
+| look of the reel | `remotion/src/NewsReel.tsx`, `brand.*` |
+| parallelism | `concurrency.*` |
+
+Possible next optimisations: draft the script while media is being collected (only shot binding needs
+the media), cache searches across stories, background music with ducking, publish via social-autopost.
+
+## Tests
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+```

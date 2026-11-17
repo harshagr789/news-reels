@@ -1,0 +1,388 @@
+"""Orchestrator: area -> scout -> per story (in parallel): research -> media -> script -> voice ->
+timeline -> render -> qc. Each stage reads and writes files in the story folder, records a fingerprint
+of its inputs in state.json, and is skipped on re-runs when nothing changed."""
+from __future__ import annotations
+
+import shutil
+import threading
+import time
+import traceback
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+
+from . import articles, media, qc, render, search, timeline, voice
+from .agent import run_agent, skill_text
+from .config import ROOT, load_settings
+from .state import Story
+from .util import fingerprint, now_iso, read_json, slug, write_json
+from .validate import check_dossier, check_script, check_stories
+
+STORY_STAGES = ["research", "media", "script", "voice", "timeline", "render", "qc"]
+_print_lock = threading.Lock()
+
+
+class StageFailed(RuntimeError):
+    pass
+
+
+class Logger:
+    def __init__(self, run_dir: Path):
+        self.path = run_dir / "pipeline.log"
+
+    def __call__(self, msg: str, who: str = "run") -> None:
+        line = f"[{datetime.now():%H:%M:%S}] {who:<28} {msg}"
+        with _print_lock:
+            print(line, flush=True)
+            with open(self.path, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+
+
+# ------------------------------------------------------------------ run setup
+def new_run(area: str, since: str, n: int, name: str | None = None) -> Path:
+    s = load_settings()
+    run_dir = s.runs_dir / (name or f"{datetime.now():%Y-%m-%d_%H%M}_{slug(area, 32)}")
+    run_dir.mkdir(parents=True, exist_ok=True)
+    if not (run_dir / "run.json").exists():
+        write_json(run_dir / "run.json", {"area": area, "since": since, "stories_wanted": n, "created": now_iso()})
+    return run_dir
+
+
+def agent_allow(*writes: Path) -> list[str]:
+    return ["shell(nr:*)"] + [f"write({w})" for w in writes]
+
+
+# ------------------------------------------------------------------ step 1a: scout
+def scout(run_dir: Path, log: Logger, force: bool = False) -> list[Story]:
+    s = load_settings()
+    run = read_json(run_dir / "run.json")
+    need = int(run["stories_wanted"])
+    reserves = int(s.get("reserves", 3))
+    stories_file = run_dir / "_scout" / "stories.json"
+    if not force and stories_file.exists() and not check_stories(run_dir, need)[0] and _story_dirs(run_dir):
+        log("scout: reusing existing story list")
+        return _story_dirs(run_dir)
+
+    log(f"scout: collecting candidates for '{run['area']}' (last {run['since']})")
+    rows = []
+    try:
+        search.save_feeds(run_dir, run["since"])
+        rows += search.feed_matches(run_dir, run["area"], n=60)
+    except Exception as e:  # noqa: BLE001
+        log(f"scout: feeds failed ({e}); continuing with GDELT")
+    res = search.search(run_dir, run["area"], run["since"], 75, ("bing", "gdelt"))
+    rows += res["results"]
+    if res["errors"]:
+        log(f"scout: search errors {res['errors']}")
+    lines = [f"# Candidates for AREA: {run['area']} (last {run['since']}). Use `nr search` for more.", ""]
+    seen = set()
+    for r in rows:
+        if r["url"] in seen:
+            continue
+        seen.add(r["url"])
+        summ = f" — {r['summary'][:160]}" if r.get("summary") else ""
+        lines.append(f"[{len(seen)}] {r.get('when') or '?'} | {r['outlet']} | {r['title']}{summ} | {r['url']}")
+    (run_dir / "_scout").mkdir(exist_ok=True)
+    (run_dir / "_scout" / "candidates.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    log(f"scout: {len(seen)} candidates; asking the scout agent to pick {need} + {reserves} reserves")
+
+    prompt = (skill_text("news-scout") + f"\n\n---\nAREA: {run['area']}\nTIME WINDOW: last {run['since']}\n"
+              f"Pick {need + reserves} stories, best first (the first {need} become reels, the rest are reserves).\n"
+              "Your working folder is the run folder (it contains _scout/).")
+    env = {"NEWSREELS_RUN": run_dir, "NEWSREELS_NEED": need}
+    allow = agent_allow(stories_file)
+    t = float(s.get("agents.timeout_min.scout", 15))
+    res = run_agent(prompt, cwd=run_dir, log=run_dir / "logs" / "scout.log", allow=allow, timeout_min=t, env=env,
+                    name="scout")
+    errs, _, data = check_stories(run_dir, need)
+    if errs:
+        log(f"scout: fixing {len(errs)} problem(s)")
+        run_agent("`nr check-stories` reports these problems; fix _scout/stories.json and re-check:\n- "
+                  + "\n- ".join(errs), cwd=run_dir, log=run_dir / "logs" / "scout.log", allow=allow,
+                  timeout_min=t / 2, env=env, resume=res.session_id, name="scout-fix")
+        errs, _, data = check_stories(run_dir, need)
+    shutil.rmtree(run_dir / "_profiles", ignore_errors=True)
+    if data is None or not data.get("stories"):
+        raise StageFailed("scout produced no stories: " + "; ".join(errs))
+    if errs:  # keep only the stories that pass on their own
+        log(f"scout: still has problems, keeping valid stories only: {errs[:3]}")
+    out = []
+    for i, sp in enumerate(data["stories"], 1):
+        d = run_dir / "stories" / f"{i:02d}_{slug(sp['title'], 40)}"
+        d.mkdir(parents=True, exist_ok=True)
+        write_json(d / "story.json", {**sp, "rank": i, "area": run["area"], "since": run["since"]})
+        st = Story(d)
+        if not (d / "state.json").exists():
+            st.set_status("queued" if i <= need else "reserve")
+        out.append(st)
+    log("scout: " + " | ".join(f"{x.spec['rank']}. {x.spec['title']}" for x in out))
+    return out
+
+
+def _story_dirs(run_dir: Path) -> list[Story]:
+    d = run_dir / "stories"
+    return [Story(p) for p in sorted(d.iterdir()) if (p / "story.json").exists()] if d.exists() else []
+
+
+# ------------------------------------------------------------------ stage runner
+def run_stage(story: Story, name: str, fn, inputs: list[Path], outputs: list[Path], log: Logger,
+              force: bool = False, extra: str = ""):
+    fp = fingerprint(*inputs, extra=name + extra)
+    st = story.stage(name)
+    if not force and st.get("status") == "done" and st.get("fp") == fp and all(Path(o).exists() for o in outputs):
+        log(f"{name}: up to date", story.name)
+        return st.get("result")
+    log(f"{name}: start", story.name)
+    story.set_stage(name, status="running", started=now_iso(), error=None, story_status="active")
+    t0 = time.monotonic()
+    try:
+        result = fn()
+    except Exception as e:  # noqa: BLE001
+        story.set_stage(name, status="failed", error=f"{type(e).__name__}: {e}",
+                        trace=traceback.format_exc()[-2000:])
+        log(f"{name}: FAILED {type(e).__name__}: {e}", story.name)
+        raise
+    story.set_stage(name, status="done", fp=fp, result=result, seconds=round(time.monotonic() - t0))
+    log(f"{name}: done in {time.monotonic() - t0:.0f}s {result if result else ''}", story.name)
+    return result
+
+
+# ------------------------------------------------------------------ stages
+def do_research(story: Story, log: Logger) -> dict:
+    s = load_settings()
+    spec = story.spec
+    prompt = (skill_text("news-researcher") + "\n\n---\nYOUR STORY (also in story.json):\n"
+              f"TITLE: {spec['title']}\nANGLE: {spec.get('angle', '')}\nQUERY: {spec.get('query', '')}\n"
+              "SEED URLS:\n" + "\n".join(f"- {u}" for u in spec.get("seed_urls", []))
+              + "\nYour working folder is this story's folder.")
+    env = {"NEWSREELS_STORY": story.dir}
+    allow = agent_allow(story.p("dossier.json"))
+    t = float(s.get("agents.timeout_min.research", 25))
+    res = run_agent(prompt, cwd=story.dir, log=story.p("logs", "research.log"), allow=allow, timeout_min=t, env=env,
+                    name="research")
+    errs, warns, d = check_dossier(story)
+    tries = 1
+    while errs and tries < int(s.get("research.max_attempts", 2)):
+        tries += 1
+        log(f"research: dossier has {len(errs)} problem(s), sending them back", story.name)
+        res = run_agent("The dossier check failed. Fix these problems (search and fetch more sources if needed), "
+                        "rewrite dossier.json and run `nr check-dossier` until ok:\n- " + "\n- ".join(errs),
+                        cwd=story.dir, log=story.p("logs", "research.log"), allow=allow, timeout_min=t, env=env,
+                        resume=res.session_id, name=f"research-fix-{tries}")
+        errs, warns, d = check_dossier(story)
+    if errs:
+        raise StageFailed("dossier not good enough: " + "; ".join(errs[:4]))
+    write_json(story.p("dossier.json"), d)
+    articles.write_sources_md(story)
+    shutil.rmtree(story.p("_chrome_profile_search"), ignore_errors=True)
+    return {"sources": len(d["sources"]), "outlets": sorted({x["outlet_key"] for x in d["sources"]}),
+            "facts": len(d["facts"]), "confirmed": sum(f["status"] == "confirmed" for f in d["facts"]),
+            "warnings": warns}
+
+
+def do_media(story: Story, log: Logger) -> dict:
+    try:
+        return media.run_media(story, lambda m: log(m, story.name))
+    except Exception as e:  # noqa: BLE001  - a reel can still be made from text cards
+        log(f"media: agent failed ({e}); continuing with whatever was collected", story.name)
+        items = media.media_index(story)
+        return {"items": len(items), "error": str(e)[:200]}
+
+
+def do_script(story: Story, log: Logger) -> dict:
+    s = load_settings()
+    ids = {m["id"] for m in media.media_index(story)}
+    prompt = (skill_text("reel-scriptwriter") + "\n\n---\nYour working folder is this story's folder. "
+              "Start with `nr dossier` and `nr media`.")
+    feedback = story.p("render", "review_feedback.txt")
+    if feedback.exists():
+        prompt += ("\n\nA previous version of this reel was reviewed. Fix these problems in the new script "
+                   "(e.g. pick media that shows what the narration says):\n" + feedback.read_text(encoding="utf-8"))
+    env = {"NEWSREELS_STORY": story.dir}
+    allow = agent_allow(story.p("script.json"))
+    t = float(s.get("agents.timeout_min.script", 10))
+    story.p("script.json").unlink(missing_ok=True)
+    res = run_agent(prompt, cwd=story.dir, log=story.p("logs", "script.log"), allow=allow, timeout_min=t, env=env,
+                    name="script")
+    lo_s, hi_s = float(s.get("script.min_voice_s", 17)), float(s.get("script.max_voice_s", 28.5))
+    attempts, dur = 0, None
+    while True:
+        attempts += 1
+        errs, warns, sc = check_script(story, ids)
+        if not errs:
+            # the gate passed; now check the real spoken length
+            dur = voice.measure(sc)
+            n = sum(len(g["text"].split()) for g in sc["segments"])
+            wps = n / max(dur, 1)
+            if dur > hi_s:
+                errs = [f"the narration takes {dur:.1f}s when spoken; it must be under {hi_s:.0f}s. Cut it to about "
+                        f"{int(hi_s * 0.95 * wps)} words (now {n}): drop the weakest beat or shorten sentences; "
+                        "numbers take long to say"]
+            elif dur < lo_s:
+                errs = [f"the narration takes only {dur:.1f}s; add a beat or detail to reach about "
+                        f"{int((lo_s + 4) * wps)} words (now {n})"]
+        if not errs or attempts >= int(s.get("script.max_attempts", 3)) + 1:
+            break
+        log(f"script: {len(errs)} problem(s), sending them back", story.name)
+        res = run_agent("The script check failed. Fix these problems in script.json and run `nr check-script` "
+                        "until ok:\n- " + "\n- ".join(errs), cwd=story.dir, log=story.p("logs", "script.log"),
+                        allow=allow, timeout_min=t, env=env, resume=res.session_id, name=f"script-fix-{attempts}")
+    if errs:
+        raise StageFailed("script not valid: " + "; ".join(errs[:4]))
+    spoken = " ".join(g["text"] for g in sc["segments"])
+    return {"words": len(spoken.split()), "segments": len(sc["segments"]), "spoken_s": round(dur, 1),
+            "fix_rounds": attempts - 1, "warnings": warns}
+
+
+def do_render(story: Story, log: Logger, engine: str | None = None) -> dict:
+    return render.render(story, engine, log=lambda m: log(m, story.name))
+
+
+def do_qc(story: Story, log: Logger, review: bool) -> dict:
+    r = story.stage("render").get("result") or {}
+    reel = story.p(r.get("file", "render/reel.mp4"))
+    res = qc.run_qc(story, reel)
+    if review and load_settings().get("render.review_agent", True):
+        try:
+            res["review"] = qc.review(story, reel)
+        except Exception as e:  # noqa: BLE001
+            res["review"] = {"ok": None, "issues": [f"review failed: {e}"]}
+        write_json(story.p("render", f"{reel.stem}.qc.json"), res)
+    return {"ok": res["ok"], "duration": res["duration"], "issues": res["issues"],
+            "review_ok": (res.get("review") or {}).get("ok")}
+
+
+def process_story(story: Story, log: Logger, sems: dict, start: str = "research", only: str | None = None,
+                  force: bool = False, engine: str | None = None, review: bool = True) -> None:
+    s = load_settings()
+    remotion_src = ROOT / "remotion" / "src"
+    plan = {
+        "research": (lambda: do_research(story, log), [story.p("story.json")], [story.p("dossier.json")], ""),
+        "media": (lambda: do_media(story, log), [story.p("dossier.json")], [story.p("media_index.json")], ""),
+        "script": (lambda: do_script(story, log), [story.p("dossier.json"), story.p("media_index.json"),
+                                                   story.p("render", "review_feedback.txt")],
+                   [story.p("script.json")], ""),
+        "voice": (lambda: voice.make_voice(story), [story.p("script.json")], [story.p("audio", "words.json")],
+                  str(s.get("voice"))),
+        "timeline": (lambda: timeline.build_timeline(story) and {"segments": len(read_json(
+            story.p("timeline.json"))["segments"])}, [story.p("script.json"), story.p("audio", "words.json"),
+                                                      story.p("media_index.json")], [story.p("timeline.json")],
+                     str(s.get("brand")) + str(s.get("render.tail_s"))),
+        "render": (lambda: do_render(story, log, engine), [story.p("timeline.json"), remotion_src,
+                                                           ROOT / "newsreels" / "render.py"], [], str(engine)),
+        "qc": (lambda: do_qc(story, log, review), [story.p("render")], [], str(review)),
+    }
+    stages = STORY_STAGES[STORY_STAGES.index(start):]
+    if only:
+        stages = [only]
+    for name in stages:
+        fn, inputs, outputs, extra = plan[name]
+        sem = sems.get(name)
+        if sem:
+            with sem:
+                run_stage(story, name, fn, inputs, outputs, log, force=force or bool(only), extra=extra)
+        else:
+            run_stage(story, name, fn, inputs, outputs, log, force=force or bool(only), extra=extra)
+        if name in ("render",):
+            story.set_stage("qc", status="pending")  # new render always needs a fresh check
+    story.set_status("done")
+    if "qc" in stages and not only:
+        _maybe_revise(story, log, sems, engine, review)
+
+
+def _maybe_revise(story: Story, log: Logger, sems: dict, engine: str | None, review: bool) -> None:
+    """When the reviewer agent fails the reel, send its issues back to the scriptwriter once."""
+    s = load_settings()
+    q = story.stage("qc").get("result") or {}
+    st = story.state()
+    rev = int(st.get("revisions", 0))
+    if q.get("review_ok") is not False or rev >= int(s.get("render.max_revisions", 1)):
+        return
+    verdict = read_json(story.p("render", "review.json"), {}) or {}
+    notes = [f"- {x}" for x in verdict.get("issues", [])] + [f"- suggestion: {x}" for x in verdict.get("suggestions", [])]
+    story.p("render", "review_feedback.txt").write_text("\n".join(notes), encoding="utf-8")
+    reel = story.p("render", "reel.mp4")
+    if reel.exists():
+        reel.replace(story.p("render", f"reel.rev{rev}.mp4"))
+    st["revisions"] = rev + 1
+    write_json(story.p("state.json"), st)
+    log(f"review failed ({len(notes)} notes); revising script, voice and render once", story.name)
+    process_story(story, log, sems, start="script", engine=engine, review=review)
+
+
+def make_sems() -> dict:
+    s = load_settings()
+    c = s.get("concurrency", {}) or {}
+    return {k: threading.Semaphore(int(v)) for k, v in c.items()}
+
+
+# ------------------------------------------------------------------ whole run
+def run_area(run_dir: Path, log: Logger, engine: str | None = None, review: bool = True,
+             force_scout: bool = False) -> list[Story]:
+    stories = scout(run_dir, log, force=force_scout)
+    need = int(read_json(run_dir / "run.json")["stories_wanted"])
+    queue = deque(st for st in stories if st.status not in ("dropped", "failed"))
+    done_already = [st for st in queue if st.status == "done"]
+    for st in done_already:
+        queue.remove(st)
+    lock = threading.Lock()
+    sems = make_sems()
+    finished: list[Story] = list(done_already)
+
+    def worker(slot: int):
+        """Each worker delivers one reel: it takes the next story, and only on failure moves on to a reserve."""
+        while True:
+            with lock:
+                if len(finished) >= need or not queue:
+                    return
+                st = queue.popleft()
+            try:
+                process_story(st, log, sems, engine=engine, review=review)
+                with lock:
+                    finished.append(st)
+                return
+            except Exception as e:  # noqa: BLE001
+                st.set_status("dropped", f"{type(e).__name__}: {e}")
+                log(f"dropped: {e}. Taking the next reserve story.", st.name)
+
+    slots = max(0, need - len(finished))
+    if slots:
+        with ThreadPoolExecutor(max_workers=slots) as ex:
+            list(ex.map(worker, range(slots)))
+    write_report(run_dir)
+    return finished
+
+
+def write_report(run_dir: Path) -> Path:
+    run = read_json(run_dir / "run.json", {})
+    lines = [f"# News reels: {run.get('area')}", "", f"Run folder: `{run_dir}`", ""]
+    for st in _story_dirs(run_dir):
+        state = st.state()
+        if state.get("status") == "reserve" and not state.get("stages"):
+            continue
+        sc = read_json(st.p("script.json"), {}) or {}
+        stages = state.get("stages", {})
+        rr = stages.get("render", {}).get("result") or {}
+        q = stages.get("qc", {}).get("result") or {}
+        lines += [f"## {st.spec.get('rank')}. {st.spec.get('title')}  —  {state.get('status')}",
+                  "- stages: " + ", ".join(f"{k}={v.get('status')}" for k, v in stages.items())]
+        if state.get("reason"):
+            lines.append(f"- reason: {state['reason']}")
+        if rr.get("file"):
+            lines.append(f"- reel: `{st.p(rr['file'])}` ({rr.get('engine')})")
+        if q:
+            lines.append(f"- QC: ok={q.get('ok')} duration={q.get('duration')}s issues={q.get('issues')} "
+                         f"review_ok={q.get('review_ok')}")
+        r = stages.get("research", {}).get("result") or {}
+        if r:
+            lines.append(f"- sources: {r.get('sources')} from {', '.join(r.get('outlets', []))}; "
+                         f"facts {r.get('facts')} ({r.get('confirmed')} confirmed)")
+        if sc.get("segments"):
+            lines.append("- script: " + " ".join(g["text"] for g in sc["segments"]))
+        if sc.get("caption"):
+            lines.append(f"- caption: {sc['caption']} {' '.join(sc.get('hashtags', []))}")
+        lines.append("")
+    p = run_dir / "report.md"
+    p.write_text("\n".join(lines), encoding="utf-8")
+    return p
