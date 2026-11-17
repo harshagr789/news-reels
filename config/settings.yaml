@@ -37,16 +37,22 @@ research:
 media:
   min_items: 4        # usable photos + clips before the supervisor stops asking for more
   max_followups: 2
+  blocked_domains:    # free previews from these stock sites carry watermarks: never used in a reel
+    [vecteezy.com, istockphoto.com, gettyimages.com, gettyimages.in, shutterstock.com, alamy.com,
+     dreamstime.com, 123rf.com, depositphotos.com, stock.adobe.com, freepik.com, bigstockphoto.com]
 
 script:
-  min_words: 50       # 20-30 s at ~150-165 words per minute
-  max_words: 75
-  min_voice_s: 17     # measured narration length (the script is sent back until it fits)
-  max_voice_s: 28.5
+  min_words: 42       # 20-25 s reels (plus a 1.6 s closing card) at ~150-170 words per minute
+  max_words: 66
+  min_voice_s: 15     # measured narration length (the script is sent back until it fits)
+  max_voice_s: 24
   max_hook_words: 14
   max_onscreen_words: 5
   min_beats: 2
   max_beats: 4
+  max_media_per_segment: 3
+  max_stats: 2        # animated number cards per reel
+  approx_tolerance: 0.12   # "over 62,000" may round a fact number by up to 12%
   max_attempts: 3
 
 voice:
@@ -70,7 +76,12 @@ voice:
   edge:
     voice: en-US-AndrewMultilingualNeural
     rate: "+8%"
-  vosk_model: null    # word timing for Sarvam audio; default finds or downloads vosk-model-small-en-us-0.15
+  pronunciations: config/pronunciations.yaml   # respellings applied to the TTS input only (captions keep the script)
+  heard_ok:           # names the recogniser hears differently although the voice says them right
+    Jio: [geo, gio]
+  timing: whisper     # word timing for Sarvam audio: whisper (faster-whisper, better on Indian English) | vosk
+  whisper_model: small.en
+  vosk_model: null    # fallback timing; default finds or downloads vosk-model-small-en-us-0.15
 
 render:
   engine: remotion    # remotion | ffmpeg
@@ -78,15 +89,32 @@ render:
   fps: 30
   width: 1080
   height: 1920
-  tail_s: 0.8         # silent hold after the narration ends
+  tail_s: 1.6         # closing card after the narration ends (follow card on a dimmed frame)
   concurrency: 4      # Remotion render threads
-  min_duration_s: 18
-  max_duration_s: 32
-  review_agent: true  # an agent looks at a contact sheet of the finished reel
+  min_duration_s: 15
+  max_duration_s: 28
+  max_shot_s: 3.2     # longer stretches are split into extra shots (other media, punch-ins, clip offsets)
+  qc_max_shot_s: 4.0  # QC fails a reel with any shot longer than this
+  fresh_hours: 6      # "JUST IN" badge only when the newest source is this recent
+  review_agent: true  # an agent looks at a 1-frame-per-second sheet and the heard transcript
   max_revisions: 1    # if the reviewer fails a reel, rewrite the script with its notes this many times
+
+audio:
+  music: true         # music bed under the voice, ducked while words are spoken
+  music_dir: assets/music   # optional licensed tracks: assets/music/<theme>/*.mp3|wav (else a generated bed)
+  music_volume: 0.16  # bed level between phrases (0-1); ducked to music_duck under speech
+  music_duck: 0.06
+  sfx: true           # whoosh on cuts, pop when a stat card lands
+  sfx_volume: 0.35
 
 brand:
   name: NewsBuddy
   handle: "@newsbuddy"
   accent: "#FFD400"
   accent_text: "#111111"
+  themes:             # per-theme colour and top-bar label (other themes use the brand accent and the area)
+    ai:       {accent: "#B388FF", accent_text: "#120A24", label: "AI"}
+    finance:  {accent: "#00E676", accent_text: "#062312", label: "MARKETS"}
+    tech:     {accent: "#40C4FF", accent_text: "#04202C", label: "TECH"}
+    sports:   {accent: "#FF9100", accent_text: "#1F1100", label: "SPORTS"}
+    politics: {accent: "#FF5252", accent_text: "#FFFFFF", label: "POLITICS"}

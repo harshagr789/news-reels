@@ -11,7 +11,7 @@ from .config import load_settings
 from .search import norm_url, seen_urls
 from .state import Story
 from .themes import THEMES
-from .util import all_numbers, outlet_key, read_json, words, write_json
+from .util import all_numbers, numbers_in, outlet_key, read_json, words, write_json
 
 ROLES = {"official", "primary", "wire", "outlet"}
 ATTRIBUTION = re.compile(r"\b(according to|said|says|say|told|report(?:s|ed|edly)?|claim(?:s|ed)?|alleg\w*|"
@@ -159,7 +159,11 @@ def check_script(story: Story, media_ids: set[str]) -> tuple[list[str], list[str
     if not lo <= total <= hi:
         errs.append(f"spoken text is {total} words; must be {lo}-{hi} for a 20-30 second reel")
     max_on = int(s.get("script.max_onscreen_words", 5))
+    tol = float(s.get("script.approx_tolerance", 0.12))
+    max_media = int(s.get("script.max_media_per_segment", 3))
+    info = media_ids if isinstance(media_ids, dict) else {m: {} for m in media_ids}
     prev_media = None
+    n_stats = 0
     for i, g in enumerate(segs, 1):
         tag = f"segment {i} ({g.get('role')})"
         text = str(g.get("text", "")).strip()
@@ -171,6 +175,8 @@ def check_script(story: Story, media_ids: set[str]) -> tuple[list[str], list[str
             errs.append(f"{tag}: 'onscreen' is empty")
         elif len(words(on)) > limit:
             errs.append(f"{tag}: onscreen text '{on}' is over {limit} words")
+        if re.search(r"[\"\u201c\u201d]", on):
+            errs.append(f"{tag}: no quote marks in onscreen text")
         if g.get("role") == "hook" and len(words(text)) > int(s.get("script.max_hook_words", 14)):
             errs.append(f"{tag}: hook is over {s.get('script.max_hook_words', 14)} words")
         if g.get("role") == "outro" and not text.rstrip().endswith("?"):
@@ -181,23 +187,88 @@ def check_script(story: Story, media_ids: set[str]) -> tuple[list[str], list[str
         if unknown := [f for f in cited if f not in facts]:
             errs.append(f"{tag}: unknown fact ids {unknown}")
         fact_text = " ".join(facts[f]["text"] for f in cited if f in facts)
-        if bad := sorted(all_numbers(text) - all_numbers(fact_text)):
-            errs.append(f"{tag}: number(s) {bad} are not in its cited facts")
-        if bad := sorted(all_numbers(on) - all_numbers(fact_text) - all_numbers(text)):
-            errs.append(f"{tag}: onscreen number(s) {bad} are not in its cited facts")
+        fact_nums = all_numbers(fact_text)
+        if bad := sorted(n for n in all_numbers(text) - fact_nums if not approximates(text, n, fact_nums, tol)):
+            errs.append(f"{tag}: number(s) {bad} are not in its cited facts (round only with 'over', 'nearly', "
+                        "'about'... and show the exact figure on screen)")
+        if bad := sorted(all_numbers(on) - fact_nums):
+            errs.append(f"{tag}: onscreen number(s) {bad} must match its cited facts exactly")
         if any(facts.get(f, {}).get("status") in ("single", "disputed") for f in cited):
             if not ATTRIBUTION.search(text) and not any(o and o in text.lower() for o in outlets):
                 errs.append(f"{tag}: cites a single-source or disputed fact; attribute it in the narration "
                             "(\"according to Reuters\", \"officials say\")")
-        m = g.get("media")
-        if m != "card" and m not in media_ids:
-            errs.append(f"{tag}: media {m!r} is not a media id from `nr media` (or 'card')")
-        if m and m != "card" and m == prev_media:
-            warns.append(f"{tag}: same media as the previous segment")
-        prev_media = m
-    if media_ids and all(g.get("media") == "card" for g in segs):
+        stat = g.get("stat")
+        if stat:
+            n_stats += 1
+            val = str(stat.get("value", "")) if isinstance(stat, dict) else ""
+            if not numbers_in(val):
+                errs.append(f"{tag}: stat.value must be a number like '6.1%' or '$9.5B'")
+            elif bad := sorted(numbers_in(val) - fact_nums):
+                errs.append(f"{tag}: stat value {bad} must match its cited facts exactly")
+            if isinstance(stat, dict) and len(words(str(stat.get("label", "")))) > 5:
+                errs.append(f"{tag}: stat.label is over 5 words")
+            if isinstance(stat, dict) and stat.get("direction", "none") not in ("up", "down", "none"):
+                errs.append(f"{tag}: stat.direction must be up, down or none")
+        ms = g.get("media")
+        ms = ms if isinstance(ms, list) else [ms]
+        if not ms or len(ms) > max_media:
+            errs.append(f"{tag}: give 1-{max_media} media ids")
+        distinct_real = [m for m in dict.fromkeys(ms) if m != "card"]
+        if len(words(text)) >= 10 and len([m for m in info.values() if not m.get("blocked")]) >= 4 \
+                and len(distinct_real) < 2:
+            errs.append(f"{tag}: this segment runs over 3 seconds; give it 2-3 different media ids so the "
+                        "picture changes")
+        for m in ms:
+            if m != "card" and m not in info:
+                errs.append(f"{tag}: media {m!r} is not a media id from `nr media` (or 'card')")
+            elif m != "card" and info[m].get("blocked"):
+                errs.append(f"{tag}: media {m!r} is a watermarked stock preview; pick another item")
+        if g.get("role") == "hook" and ms and info.get(ms[0], {}).get("graphic"):
+            errs.append(f"{tag}: the hook's first shot is a screenshot/chart ({ms[0]}); open on a clip or a "
+                        "real photo")
+        if ms and ms[0] != "card" and ms[0] == prev_media:
+            warns.append(f"{tag}: starts on the same media the previous segment ended on")
+        prev_media = ms[-1] if ms else None
+    if n_stats > int(s.get("script.max_stats", 2)):
+        errs.append(f"use at most {s.get('script.max_stats', 2)} stat cards")
+    if media_ids and all(m == "card" for g in segs for m in (g.get("media") if isinstance(g.get("media"), list)
+                                                            else [g.get("media")])):
         errs.append("media is available but every segment uses 'card'")
     return errs, warns, sc
+
+
+APPROX_UP = re.compile(r"\b(over|more than|above|at least|upwards of)\s*$", re.I)       # spoken <= fact
+APPROX_DOWN = re.compile(r"\b(nearly|almost|under|below|close to|just under)\s*$", re.I)  # spoken >= fact
+APPROX_ANY = re.compile(r"\b(about|around|roughly|some|approximately)\s*$", re.I)
+
+
+def approximates(text: str, num: str, fact_nums: set[str], tol: float) -> bool:
+    """True when `num` appears in `text` as a rounded fact number ("over 62,000" for 62,422)."""
+    try:
+        v = float(num)
+    except ValueError:
+        return False
+    facts = []
+    for f in fact_nums:
+        try:
+            facts.append(float(f))
+        except ValueError:
+            pass
+    for m in re.finditer(r"\d[\d,]*(?:\.\d+)?", text):
+        if m.group().replace(",", "").rstrip(".").rstrip("0").rstrip(".") != num.rstrip("0").rstrip(".") \
+                and m.group().replace(",", "") != num:
+            continue
+        before = re.sub(r"[$\u20b9]", "", text[:m.start()]).rstrip()
+        for f in facts:
+            if f == 0 or abs(v - f) / abs(f) > tol:
+                continue
+            if APPROX_UP.search(before) and v <= f:
+                return True
+            if APPROX_DOWN.search(before) and v >= f:
+                return True
+            if APPROX_ANY.search(before):
+                return True
+    return False
 
 
 def save_normalized(path: Path, data: dict) -> None:

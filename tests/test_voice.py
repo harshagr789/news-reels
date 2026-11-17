@@ -34,7 +34,11 @@ def sarvam(monkeypatch):
 
     monkeypatch.setenv("SARVAM_API_KEY", "test-key")
     monkeypatch.setattr(voice.requests, "post", post)
-    monkeypatch.setattr(voice, "vosk_model_path", lambda: None)  # offline: estimated timing inside segments
+
+    def no_whisper(_):
+        raise RuntimeError("offline")
+    monkeypatch.setattr(voice, "whisper_words", no_whisper)  # offline: Whisper -> Vosk -> estimated
+    monkeypatch.setattr(voice, "vosk_model_path", lambda: None)
     return calls
 
 
@@ -80,6 +84,24 @@ def test_missing_key_falls_back(tmp_path, monkeypatch):
     with pytest.raises(voice.TTSError, match="SARVAM_API_KEY is not set"):
         voice.sarvam_segments(SCRIPT, tmp_path)
     assert voice.provider_order()[:2] == ["sarvam", "edge"]
+
+
+def test_respellings_only_change_tts_text():
+    assert voice.tts_text("ICRA's chief and FIIs bought; EMIs rise") == "Ikra's chief and F I Is bought; E M Is rise"
+    assert voice.tts_text("PICRAM and ICRAX stay") == "PICRAM and ICRAX stay"
+    assert voice.spoken_text({"segments": [{"text": "GDP grew."}]}) == "G D P grew."
+
+
+def test_pronunciation_flags_ignore_near_misses_numbers_and_known_names(monkeypatch, tmp_path):
+    script = {"segments": [{"text": "Jio rose twenty one percent past Skyroot and borrowers."}]}
+    heard = [{"text": t, "start": i * 0.3, "end": i * 0.3 + 0.25} for i, t in enumerate(
+        "Geo rose 21% past Skyroad and potholes.".split())]
+    monkeypatch.setattr(voice, "whisper_words", lambda p: heard)
+    p = tmp_path / "a.wav"
+    p.write_bytes(_wav(3.0))
+    _, method, heard_txt, flags = voice.segment_word_times(script, [p], [(0.0, 3.0)])
+    assert method == "whisper" and heard_txt[0].startswith("Geo rose")
+    assert flags == ["borrowers"]  # Jio (heard_ok), number words and Skyroot~Skyroad are not flagged
 
 
 def test_theme_picks_voice_and_pace(tmp_path, sarvam):

@@ -197,7 +197,8 @@ def do_media(story: Story, log: Logger) -> dict:
 
 def do_script(story: Story, log: Logger) -> dict:
     s = load_settings()
-    ids = {m["id"] for m in media.media_index(story)}
+    items = media.media_index(story)
+    ids = {m["id"]: m for m in items}
     prompt = (skill_text("reel-scriptwriter") + "\n\n---\nYour working folder is this story's folder. "
               "Start with `nr dossier` and `nr media`.")
     feedback = story.p("render", "review_feedback.txt")
@@ -270,10 +271,11 @@ def process_story(story: Story, log: Logger, sems: dict, start: str = "research"
                    [story.p("script.json")], ""),
         "voice": (lambda: voice.make_voice(story), [story.p("script.json")], [story.p("audio", "words.json")],
                   str(s.get("voice")) + story_theme(story.spec)),
-        "timeline": (lambda: timeline.build_timeline(story) and {"segments": len(read_json(
-            story.p("timeline.json"))["segments"])}, [story.p("script.json"), story.p("audio", "words.json"),
-                                                      story.p("media_index.json")], [story.p("timeline.json")],
-                     str(s.get("brand")) + str(s.get("render.tail_s"))),
+        "timeline": (lambda: _timeline_summary(timeline.build_timeline(story)),
+                     [story.p("script.json"), story.p("audio", "words.json"), story.p("media_index.json"),
+                      ROOT / "newsreels" / "timeline.py"],
+                     [story.p("timeline.json")],
+                     str(s.get("brand")) + str(s.get("render")) + str(s.get("audio")) + story_theme(story.spec)),
         "render": (lambda: do_render(story, log, engine), [story.p("timeline.json"), remotion_src,
                                                            ROOT / "newsreels" / "render.py"], [], str(engine)),
         "qc": (lambda: do_qc(story, log, review), [story.p("render")], [], str(review)),
@@ -314,6 +316,13 @@ def _maybe_revise(story: Story, log: Logger, sems: dict, engine: str | None, rev
     write_json(story.p("state.json"), st)
     log(f"review failed ({len(notes)} notes); revising script, voice and render once", story.name)
     process_story(story, log, sems, start="script", engine=engine, review=review)
+
+
+def _timeline_summary(tl: dict) -> dict:
+    lens = [sh["end"] - sh["start"] for sh in tl["shots"][:-1]] or [0]
+    return {"segments": len(tl["segments"]), "shots": len(tl["shots"]), "longest_shot_s": round(max(lens), 2),
+            "stats": sum(1 for g in tl["segments"] if g.get("stat")), "badge": tl.get("badge") or None,
+            "music": (tl.get("music") or {}).get("label"), "warnings": tl.get("warnings") or []}
 
 
 def make_sems() -> dict:

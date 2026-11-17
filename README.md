@@ -38,11 +38,11 @@ it and takes the next reserve story, so a run still ends with the number of reel
 | scout | yes | `nr search`, `nr check-stories` | `_scout/stories.json` (run folder) | seed URLs must come from a real search, 2+ outlets per story |
 | research | yes | `nr search/fetch/sources/read/check-dossier` | `dossier.json`, `research/` | 3+ full articles from 3+ outlets; numbers must appear in cited articles; fact status recomputed (2+ outlets = confirmed) |
 | media | yes | `nm ...` (news-media-agent tools) | `media/`, `media_index.json` | supervisor: 4+ kept photos/clips and `finish` called, else up to 2 follow-ups naming the uncovered shots (asks for official clips when material is thin) |
-| script | yes | `nr dossier/media/check-script` | `script.json` | 50-75 words, hook <= 14 words, every claim cites facts, numbers match facts, single-source facts attributed, outro is a question, valid media ids; then the narration is synthesized and measured (17-28.5 s) and sent back if it doesn't fit |
+| script | yes | `nr dossier/media/check-script` | `script.json` | 42-66 words (20-25 s), 1-3 media per segment, hook never opens on a screenshot/chart, exact numbers on screen and in stat cards (narration may round with "over"/"nearly"), no quotes in on-screen text, hook <= 14 words, every claim cites facts, numbers match facts, single-source facts attributed, outro is a question, valid media ids; then the narration is synthesized and measured (17-28.5 s) and sent back if it doesn't fit |
 | voice | no | | `audio/voiceover.wav`, `audio/words.json` | |
 | timeline | no | | `timeline.json` | |
 | render | no | | `render/reel.mp4` (or `reel.ffmpeg.mp4`) | |
-| qc | reviewer | file view + write `render/review.json` | `render/*.qc.json`, `cover.jpg`, `captions.srt`, contact sheet | 18-32 s, 1080x1920, audio, < 0.5 s black, loudness ±3 LU; if the reviewer agent fails the reel, its notes go back to the scriptwriter once (`render.max_revisions`) and the earlier reel is kept as `reel.revN.mp4` |
+| qc | reviewer | file view + write `render/review.json` | `render/*.qc.json`, `cover.jpg`, `captions.srt`, contact sheet | 15-28 s, 1080x1920, audio, < 0.5 s black, loudness ±3 LU, no shot over 4 s, hook not a screenshot; warnings for faces under text and possibly mispronounced words; the reviewer sees 1 frame per second plus the heard transcript; if the reviewer agent fails the reel, its notes go back to the scriptwriter once (`render.max_revisions`) and the earlier reel is kept as `reel.revN.mp4` |
 
 Each stage stores a fingerprint of its inputs in `state.json`; re-running skips stages whose inputs
 did not change. Re-run one stage after a tweak:
@@ -102,15 +102,36 @@ and the **news-pipeline feeds**. Choose engines in `search.engines`.
 
 ## Rendering
 
-- **Remotion** (`remotion/src/NewsReel.tsx`): brand bar and progress bar, "JUST IN" hook, spring-animated
-  headline words with an accent box, Ken Burns motion on photos, blurred fill for landscape photos,
-  looping clips, cross-fades, word-by-word captions with the spoken word highlighted, credits, sources
-  line on the outro, and a follow card. Text stays clear of Instagram's bottom 20% and right edge.
-  Preview the template with `cd remotion; npx remotion studio`.
+`timeline.json` (built by `newsreels/timeline.py`) describes every shot; renderers only draw it.
+
+- **Pace:** every segment is split into shots of at most `render.max_shot_s` (3.2 s), cut at caption
+  boundaries. A segment's media list (1-3 items from the scriptwriter) is spread over its shots; repeated
+  shots of one item get different framing: a slow push-in, a punch-in on the subject, a pan, or a later
+  part of the clip. Hard cuts land with a small punch; segment changes cross-fade.
+- **Framing:** photos fill the 9:16 frame, cropped around faces (OpenCV) or the most detailed area, instead of
+  a band on a blurred backdrop. Screenshots, charts and panoramas (`graphic`) are shown whole on a blurred
+  backdrop and may not open a reel. Faces likely to sit under the headline/captions are listed in the
+  timeline `warnings` and the QC file.
+- **Hook:** the hook headline is on screen from the very first frame. "JUST IN" appears only when the
+  newest source is under `render.fresh_hours` (6) old.
+- **Data cards:** a segment can carry a `stat` (value, label, up/down): an animated count-up card.
+- **Theme styling:** `brand.themes` sets the accent colour and top-bar label per theme
+  (MARKETS, TECH, AI, SPORTS, POLITICS).
+- **Closing card:** after the narration, the frame dims and a brand/follow card plays (`render.tail_s`),
+  so it never covers a face mid-story.
+- **Cover:** `render/cover.jpg` is a separate Remotion still with the hook text inside the middle 3:4
+  (what Instagram's profile grid shows).
+- **Sound:** a music bed under the voice, ducked while words are spoken, plus a whoosh on cuts and a pop
+  when a stat card lands. Licensed tracks in `assets/music/<theme>/` (or `assets/music/default/`) are used
+  first; otherwise a bed is synthesised per mood (no licensing questions; replace with real tracks for a
+  more polished sound). See `audio.*` in settings.
+
+Engines:
+- **Remotion** (`remotion/src/NewsReel.tsx`, `Cover.tsx`). Preview with `cd remotion; npx remotion studio`.
   Remotion is free for individuals and companies with up to 3 employees; larger companies need a
   [company license](https://www.remotion.dev/license).
-- **ffmpeg** fallback (`render.py`): the same timeline with zoompan motion and ASS captions. Simpler,
-  but needs only FFmpeg. `--engine both` renders both for comparison.
+- **ffmpeg** fallback (`render.py`): the same timeline with zoompan motion, ASS text, sidechain-ducked
+  music and SFX. Simpler, but needs only FFmpeg. `--engine both` renders both for comparison.
 
 ## Voice
 
@@ -120,10 +141,14 @@ and the **news-pipeline feeds**. Choose engines in `search.engines`.
 - **sarvam** (default): Sarvam AI **Bulbul** (`bulbul:v4-flash`, ₹1 per 1,000 characters, about ₹0.5 per
   reel; Indian-English voices). Each script segment is one request, cached in `audio/cache/`, so the
   script's length check and the voice stage pay once and scene cuts land exactly between segments.
-  Sarvam's API returns no word timings, so words are timed inside each segment by an offline **Vosk**
-  alignment against the script (median error ~0.1 s; the small English model is reused from
-  whiteboard-video-pipeline or downloaded once). Audio generated with consumed credits, including the
-  free ₹100, comes with Sarvam's commercial production licence.
+  Sarvam's API returns no word timings, so words are timed inside each segment by **faster-whisper**
+  (`small.en`, CPU, ~1.6 s per segment; much better than Vosk on Indian English and acronyms), with the
+  offline Vosk model as fallback. Whisper's transcript is also compared with the script: words it did not
+  hear are listed as "possibly mispronounced" in QC.
+  **Pronunciations:** `config/pronunciations.yaml` respells words for the voice engine only (ICRA -> Ikra,
+  FIIs -> F I Is ...); captions keep the script's spelling. Add entries when QC flags a word.
+  Audio generated with consumed credits, including the free ₹100, comes with Sarvam's commercial
+  production licence.
   Set the key once (never commit it): `setx SARVAM_API_KEY "<key>"`.
   **Voice per theme:** the scout labels each story `ai`, `finance`, `tech`, `sports`, `politics` or
   `other` (keywords decide if the label is missing), and `voice.sarvam.themes` maps the theme to a

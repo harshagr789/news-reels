@@ -2,6 +2,9 @@ PyYAML>=6.0
 requests>=2.31
 edge-tts>=7.0
 vosk>=0.3.45
+faster-whisper>=1.0        # word timing + pronunciation check for Sarvam audio (model ~480 MB, downloaded once)
+opencv-python-headless<5   # face detection for smart 9:16 crops (OpenCV 5 dropped the bundled detector)
+numpy
 pytest>=8
 # news-pipeline is imported as a library (paths.news_pipeline); install its requirements too:
 #   pip install -r ..\news-pipeline\requirements.txt

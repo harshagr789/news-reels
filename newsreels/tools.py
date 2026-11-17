@@ -84,15 +84,24 @@ def cmd_dossier(a):
 
 def cmd_media(a):
     items = media_index(story_from_env_or_cwd())
-    emit({"media": [{k: m.get(k) for k in ("id", "kind", "shot", "why", "credit", "rights", "duration", "width",
-                                            "height", "path")} for m in items],
-          "note": "use these ids in script.json 'media'; use 'card' for a text card when nothing fits"})
+    out = []
+    for m in items:
+        if m.get("blocked"):
+            continue  # watermarked stock previews are never offered
+        row = {k: m.get(k) for k in ("id", "kind", "shot", "why", "credit", "rights", "duration") if m.get(k) is not None}
+        row["faces"] = len(m.get("faces") or [])
+        if m.get("graphic"):
+            row["graphic"] = True  # screenshot / chart / web page: never the hook's first shot
+        out.append(row)
+    emit({"media": out,
+          "note": "use these ids in script.json 'media' (a list of 1-3 per segment, in order); 'card' = text "
+                  "card. Items with graphic=true are screenshots/charts: not for the hook."})
 
 
 def cmd_check_script(a):
     st = story_from_env_or_cwd()
-    ids = {m["id"] for m in (read_json(st.p("media_index.json"), None) or media_index(st))}
-    errs, warns, _ = check_script(st, ids)
+    items = read_json(st.p("media_index.json"), None) or media_index(st)
+    errs, warns, _ = check_script(st, {m["id"]: m for m in items})
     emit({"ok": not errs, "errors": errs, "warnings": warns})
     sys.exit(0 if not errs else 1)
 

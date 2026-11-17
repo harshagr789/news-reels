@@ -115,3 +115,54 @@ def test_script_gate(story):
     assert "attribute it" in errs
     assert "end with a question" in errs
     assert "'m09'" in errs
+
+def test_script_rules_for_rounding_media_lists_hook_and_stats(story):
+    from newsreels.validate import approximates
+    assert approximates("pushing Nifty Bank over 62,000 points", "62000", {"62422"}, 0.12)
+    assert not approximates("pushing Nifty Bank over 63,000 points", "63000", {"62422"}, 0.12)  # wrong direction
+    assert approximates("nearly 40 lakh crore", "40", {"39.6"}, 0.12)
+    assert not approximates("exactly 50,000", "50000", {"62422"}, 0.12)
+
+    write_json(story.p("dossier.json"), {**_dossier(), "facts": [
+        {"id": "F1", "text": "Jio plans 1,600 satellites", "sources": ["a1", "a2"], "status": "confirmed"},
+        {"id": "F2", "text": "Nifty Bank hit a record 62,422", "sources": ["a1", "a2"], "status": "confirmed"}]})
+    media = {"m01": {"graphic": True}, "m02": {}, "m03": {}}
+    filler = "word " * 18
+    seg = lambda role, text, facts, media, **kw: {"role": role, "text": text, "onscreen": "SHORT TEXT",  # noqa: E731
+                                                 "facts": facts, "media": media, **kw}
+    good = {"segments": [seg("hook", "Jio plans 1,600 satellites for India.", ["F1"], ["m02", "m01"]),
+                         seg("beat", "Nifty Bank closed over 62,000. " + filler, ["F2"], ["m03", "m02"],
+                             stat={"value": "62,422", "label": "Nifty Bank record", "direction": "up"}),
+                         seg("beat", "More detail here. " + filler, ["F1"], "m03"),
+                         seg("outro", "Would you switch?", [], ["card"])]}
+    write_json(story.p("script.json"), good)
+    errs, _, _ = check_script(story, media)
+    assert errs == [], errs
+
+    bad = json.loads(json.dumps(good))
+    bad["segments"][0]["media"] = ["m01", "m02"]                     # screenshot opens the reel
+    bad["segments"][1]["stat"]["value"] = "62,000"                     # stat must be exact
+    bad["segments"][2]["media"] = ["m02", "m03", "m02", "m03"]         # too many
+    bad["segments"][3]["onscreen"] = 'SAY "NO"'
+    write_json(story.p("script.json"), bad)
+    errs = " ".join(check_script(story, media)[0])
+    assert "screenshot/chart" in errs and "stat value ['62000']" in errs
+    assert "give 1-3 media ids" in errs and "no quote marks" in errs
+
+def test_long_segments_need_several_media_when_available(story):
+    write_json(story.p("dossier.json"), {**_dossier(), "facts": [
+        {"id": "F1", "text": "Jio plans 1,600 satellites", "sources": ["a1", "a2"], "status": "confirmed"}]})
+    filler = "word " * 12
+    sc = {"segments": [{"role": "hook", "text": "Jio plans 1,600 satellites.", "onscreen": "BIG PLAN", "facts": ["F1"],
+                        "media": ["m01"]},
+                       {"role": "beat", "text": "Jio plans 1,600 satellites. " + filler, "onscreen": "MORE", "facts": ["F1"],
+                        "media": ["m02"]},
+                       {"role": "beat", "text": "Jio plans 1,600 satellites. " + filler, "onscreen": "MORE", "facts": ["F1"],
+                        "media": ["m03", "m04"]},
+                       {"role": "outro", "text": "Would you switch?", "onscreen": "YOUR TAKE?", "facts": [], "media": "m01"}]}
+    write_json(story.p("script.json"), sc)
+    errs = check_script(story, {f"m0{i}": {} for i in range(1, 5)})[0]
+    assert [e for e in errs if "2-3 different media" in e] == [
+        "segment 2 (beat): this segment runs over 3 seconds; give it 2-3 different media ids so the picture changes"]
+    # with fewer than 4 media items available, one item per segment is acceptable
+    assert not [e for e in check_script(story, {"m01": {}, "m02": {}, "m03": {}})[0] if "2-3 different" in e]

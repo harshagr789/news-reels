@@ -14,123 +14,148 @@ import {
 } from 'remotion';
 import {loadFont as loadAnton} from '@remotion/google-fonts/Anton';
 import {loadFont as loadInter} from '@remotion/google-fonts/Inter';
-import type {Caption, Media, Segment, Timeline} from './types';
+import type {Brand, Caption, Segment, Shot, Stat, Timeline} from './types';
 
-const {fontFamily: HEAD} = loadAnton('normal', {weights: ['400'], subsets: ['latin']});
-const {fontFamily: BODY} = loadInter('normal', {weights: ['600', '800'], subsets: ['latin']});
+export const {fontFamily: HEAD} = loadAnton('normal', {weights: ['400'], subsets: ['latin']});
+export const {fontFamily: BODY} = loadInter('normal', {weights: ['600', '800'], subsets: ['latin']});
 
-// Instagram covers roughly the bottom 20% (caption, buttons) and the right edge; keep text clear of it.
-const CAPTION_Y = 1150;
-const XFADE = 8; // frames of cross-fade between segments
+// Layout (1080x1920). Instagram covers roughly the bottom 20% and the right edge; text stays clear of it.
+const HEADLINE_TOP = 230;
+const STAT_TOP = 800;
+const CAPTION_Y = 1140;
+const XFADE = 6;
 
 export const NewsReel: React.FC<Timeline> = (t) => {
   const {fps} = useVideoConfig();
   const f = (s: number) => Math.round(s * fps);
+  const endFrame = f(t.narrationEnd);
   return (
     <AbsoluteFill style={{backgroundColor: '#0b0d12'}}>
-      {t.segments.map((seg, i) => {
-        const from = f(seg.start);
-        const last = i === t.segments.length - 1;
-        const dur = Math.max(1, (last ? t.durationInFrames : f(seg.end)) - from + (last ? 0 : XFADE));
+      {t.shots.map((sh, i) => {
+        const from = f(sh.start);
+        const next = t.shots[i + 1];
+        const extra = next && next.transition === 'fade' ? XFADE : 0;
+        const dur = Math.max(1, (next ? f(sh.end) : t.durationInFrames) - from + extra);
         return (
-          <Sequence key={`m${i}`} from={from} durationInFrames={dur} layout="absolute-fill">
-            <MediaLayer media={seg.media} seg={seg} first={i === 0} brand={t.brand} />
+          <Sequence key={`s${i}`} from={from} durationInFrames={dur} layout="absolute-fill">
+            <ShotLayer shot={sh} brand={t.brand} first={i === 0} />
           </Sequence>
         );
       })}
       <Shade />
       {t.segments.map((seg, i) => {
         const from = f(seg.start);
-        const last = i === t.segments.length - 1;
-        const dur = Math.max(1, (last ? t.durationInFrames : f(seg.end)) - from);
+        const dur = Math.max(1, Math.min(endFrame, f(seg.end)) - from);
         return (
           <Sequence key={`h${i}`} from={from} durationInFrames={dur} layout="absolute-fill">
-            <Headline seg={seg} brand={t.brand} />
-            {seg.media.credit ? <Credit text={seg.media.credit} /> : null}
+            <Headline seg={seg} brand={t.brand} badge={i === 0 ? t.badge : ''} />
             {seg.role === 'outro' && t.sourcesLine ? <SourcesLine text={t.sourcesLine} /> : null}
           </Sequence>
         );
       })}
+      {t.segments.filter((s) => s.stat).map((seg, i) => {
+        const st = seg.stat as Stat;
+        const from = f(st.at);
+        return (
+          <Sequence key={`st${i}`} from={from} durationInFrames={Math.max(1, Math.min(endFrame, f(seg.end)) - from)}
+            layout="absolute-fill">
+            <StatCard stat={st} brand={t.brand} />
+          </Sequence>
+        );
+      })}
+      {t.shots.map((sh, i) => (sh.credit ? (
+        <Sequence key={`c${i}`} from={f(sh.start)} durationInFrames={Math.max(1, Math.min(endFrame, f(sh.end)) - f(sh.start))}
+          layout="absolute-fill">
+          <Credit text={sh.credit} />
+        </Sequence>
+      ) : null))}
       {t.captions.map((c, i) => {
         const from = f(c.start);
-        const dur = Math.max(1, f(c.end) - from);
         return (
-          <Sequence key={`c${i}`} from={from} durationInFrames={dur} layout="absolute-fill">
+          <Sequence key={`k${i}`} from={from} durationInFrames={Math.max(1, f(c.end) - from)} layout="absolute-fill">
             <CaptionChunk c={c} brand={t.brand} />
           </Sequence>
         );
       })}
-      <Sequence from={Math.max(0, t.durationInFrames - f(1.6))} layout="absolute-fill">
+      <Sequence from={endFrame} layout="absolute-fill">
         <EndCard brand={t.brand} />
       </Sequence>
       <TopBar t={t} />
       {t.audio ? <Audio src={staticFile(t.audio)} /> : null}
+      {t.music ? <MusicBed t={t} /> : null}
+      {t.sfx.map((x, i) => (
+        <Sequence key={`fx${i}`} from={f(x.at)} durationInFrames={f(1.2)}>
+          <Audio src={staticFile(x.src)} volume={x.volume} />
+        </Sequence>
+      ))}
     </AbsoluteFill>
   );
 };
 
-const MediaLayer: React.FC<{media: Media; seg: Segment; first: boolean; brand: Timeline['brand']}> = ({
-  media, first, brand,
-}) => {
+// ------------------------------------------------------------------ visuals
+const ShotLayer: React.FC<{shot: Shot; brand: Brand; first: boolean}> = ({shot, brand, first}) => {
   const frame = useCurrentFrame();
   const {durationInFrames, fps} = useVideoConfig();
-  const opacity = first ? 1 : interpolate(frame, [0, XFADE], [0, 1], {extrapolateRight: 'clamp'});
-  const p = interpolate(frame, [0, Math.max(durationInFrames, 30)], [0, 1], {extrapolateRight: 'clamp'});
-  const kb = kenBurns(media.motion, p);
+  const p = interpolate(frame, [0, Math.max(durationInFrames, 20)], [0, 1], {extrapolateRight: 'clamp'});
+  const opacity = shot.transition === 'fade' && !first
+    ? interpolate(frame, [0, XFADE], [0, 1], {extrapolateRight: 'clamp'}) : 1;
+  // hard cuts land with a small punch so the edit feels intentional
+  const punch = shot.transition === 'cut' ? interpolate(frame, [0, 6], [1.06, 1], {extrapolateRight: 'clamp'}) : 1;
+  const [z0, z1] = shot.zoom || [1, 1.08];
+  const zoom = (z0 + (z1 - z0) * p) * punch;
+  const [ox, oy] = shot.origin || [0.5, 0.5];
+  const origin = `${ox * 100}% ${oy * 100}%`;
 
-  if (media.kind === 'card' || !media.src) {
+  if (shot.kind === 'card' || !shot.src) {
     return (
-      <AbsoluteFill style={{opacity, background: `radial-gradient(circle at 30% 25%, #2a3350 0%, #0b0d12 70%)`}}>
-        <div style={{position: 'absolute', left: -200, top: 600, width: 1500, height: 260, transform: 'rotate(-12deg)',
-          background: brand.accent, opacity: 0.12}} />
+      <AbsoluteFill style={{opacity, background: 'radial-gradient(circle at 30% 25%, #2a3350 0%, #0b0d12 70%)'}}>
+        <div style={{position: 'absolute', left: -200, top: 640, width: 1500, height: 260, transform: 'rotate(-12deg)',
+          background: brand.accent, opacity: 0.14}} />
       </AbsoluteFill>
     );
   }
-  const src = staticFile(media.src);
-  if (media.kind === 'video') {
-    const clipFrames = Math.max(15, Math.round((media.duration || 10) * fps));
-    const video = (
-      <OffthreadVideo src={src} muted style={{width: '100%', height: '100%', objectFit: 'cover'}} />
-    );
+  const src = staticFile(shot.src);
+  if (shot.kind === 'video') {
+    const startFrom = Math.round((shot.trim || 0) * fps);
+    const len = Math.max(15, Math.round(((shot.clipLen || 10) - (shot.trim || 0)) * fps));
+    const video = <OffthreadVideo src={src} muted startFrom={startFrom}
+      style={{width: '100%', height: '100%', objectFit: 'cover'}} />;
     return (
-      <AbsoluteFill style={{opacity, transform: `scale(${1 + 0.06 * p})`}}>
-        {media.loop ? <Loop durationInFrames={clipFrames}>{video}</Loop> : video}
+      <AbsoluteFill style={{opacity, transform: `scale(${zoom})`, transformOrigin: origin}}>
+        {shot.loop ? <Loop durationInFrames={len}>{video}</Loop> : video}
       </AbsoluteFill>
     );
   }
-  if (media.fit === 'blur-fill') {
+  if (shot.fit === 'contain') {
+    // charts/screenshots shown whole; "compact" keeps them between the headline and a stat card
+    const box = shot.compact
+      ? {position: 'absolute' as const, top: 500, left: 90, width: 900, height: 290}
+      : {position: 'absolute' as const, top: 500, left: 40, width: 1000, height: 600};
     return (
       <AbsoluteFill style={{opacity}}>
-        <Img src={src} style={{width: '100%', height: '100%', objectFit: 'cover', filter: 'blur(40px) brightness(0.55)',
+        <Img src={src} style={{width: '100%', height: '100%', objectFit: 'cover', filter: 'blur(40px) brightness(0.5)',
           transform: 'scale(1.25)'}} />
-        <AbsoluteFill style={{justifyContent: 'center', alignItems: 'center'}}>
-          <div style={{width: '100%', height: 1180, overflow: 'hidden', marginTop: -60}}>
-            <Img src={src} style={{width: '100%', height: '100%', objectFit: 'cover', transform: kb}} />
-          </div>
-        </AbsoluteFill>
+        <div style={{...box, display: 'flex', justifyContent: 'center', alignItems: 'center'}}>
+          <Img src={src} style={{maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: 18,
+            boxShadow: '0 20px 60px rgba(0,0,0,0.6)', transform: `scale(${zoom})`}} />
+        </div>
       </AbsoluteFill>
     );
   }
+  const [px, py] = shot.pos || [0.5, 0.5];
+  const x = shot.panX ? interpolate(p, [0, 1], shot.panX) : px;
   return (
     <AbsoluteFill style={{opacity}}>
-      <Img src={src} style={{width: '100%', height: '100%', objectFit: 'cover', transform: kb}} />
+      <Img src={src} style={{width: '100%', height: '100%', objectFit: 'cover',
+        objectPosition: `${x * 100}% ${py * 100}%`, transform: `scale(${zoom})`, transformOrigin: origin}} />
     </AbsoluteFill>
   );
 };
-
-function kenBurns(m: Media['motion'], p: number): string {
-  switch (m) {
-    case 'zoom-out': return `scale(${1.16 - 0.12 * p})`;
-    case 'pan-left': return `scale(1.14) translateX(${3 - 6 * p}%)`;
-    case 'pan-right': return `scale(1.14) translateX(${-3 + 6 * p}%)`;
-    default: return `scale(${1.02 + 0.12 * p})`;
-  }
-}
 
 const Shade: React.FC = () => (
   <AbsoluteFill style={{background:
-    'linear-gradient(180deg, rgba(0,0,0,0.70) 0%, rgba(0,0,0,0.15) 30%, rgba(0,0,0,0.05) 48%, ' +
-    'rgba(0,0,0,0.55) 70%, rgba(0,0,0,0.85) 100%)'}} />
+    'linear-gradient(180deg, rgba(0,0,0,0.72) 0%, rgba(0,0,0,0.25) 26%, rgba(0,0,0,0) 40%, ' +
+    'rgba(0,0,0,0.05) 52%, rgba(0,0,0,0.6) 70%, rgba(0,0,0,0.82) 100%)'}} />
 );
 
 const TopBar: React.FC<{t: Timeline}> = ({t}) => {
@@ -143,7 +168,7 @@ const TopBar: React.FC<{t: Timeline}> = ({t}) => {
         <div style={{background: t.brand.accent, color: t.brand.accent_text, fontFamily: HEAD, fontSize: 44,
           padding: '6px 20px', borderRadius: 10, letterSpacing: 1}}>{t.brand.name.toUpperCase()}</div>
         {t.kicker ? (
-          <div style={{color: 'white', fontFamily: BODY, fontWeight: 800, fontSize: 34, letterSpacing: 3,
+          <div style={{color: 'white', fontFamily: BODY, fontWeight: 800, fontSize: 34, letterSpacing: 4,
             textShadow: '0 2px 8px rgba(0,0,0,0.8)'}}>{t.kicker}</div>
         ) : null}
       </div>
@@ -151,39 +176,93 @@ const TopBar: React.FC<{t: Timeline}> = ({t}) => {
   );
 };
 
-const Headline: React.FC<{seg: Segment; brand: Timeline['brand']}> = ({seg, brand}) => {
+export const HeadlineWords: React.FC<{text: string; size: number; brand: Brand; frame: number; fps: number;
+  hook: boolean; accentAll?: boolean}> = ({text, size, brand, frame, fps, hook, accentAll}) => {
+  const words = text.toUpperCase().split(/\s+/).filter(Boolean);
+  return (
+    <div style={{fontFamily: HEAD, fontSize: size, lineHeight: 1.12, color: 'white', textWrap: 'balance'} as React.CSSProperties}>
+      {words.map((w, i) => {
+        // the hook is fully visible on frame 0 (thumbnail, fast scrollers) and only settles; others spring in
+        const s = hook ? 1 : spring({frame: frame - i, fps, config: {damping: 16, stiffness: 240}});
+        const settle = hook ? interpolate(frame, [0, 8], [1.06, 1], {extrapolateRight: 'clamp'}) : 1;
+        const accent = accentAll || (hook ? i === 0 || i === words.length - 1 : i === words.length - 1);
+        return (
+          <span key={i} style={{display: 'inline-block', marginRight: 22, marginBottom: 10,
+            transform: `translateY(${(1 - s) * 60}px) scale(${(0.85 + 0.15 * s) * settle})`, opacity: s,
+            background: accent ? brand.accent : 'transparent', color: accent ? brand.accent_text : 'white',
+            padding: accent ? '0 14px' : 0, borderRadius: 8,
+            textShadow: accent ? 'none' : '0 4px 18px rgba(0,0,0,0.85)'}}>{w}</span>
+        );
+      })}
+    </div>
+  );
+};
+
+const Headline: React.FC<{seg: Segment; brand: Brand; badge: string}> = ({seg, brand, badge}) => {
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
   const hook = seg.role === 'hook';
-  const words = seg.onscreen.toUpperCase().split(/\s+/).filter(Boolean);
   const size = hook ? 118 : seg.role === 'outro' ? 92 : 100;
   return (
     <AbsoluteFill>
-      <div style={{position: 'absolute', top: hook ? 250 : 230, left: 70, right: 110}}>
-        {hook ? (
+      <div style={{position: 'absolute', top: HEADLINE_TOP, left: 70, right: 110}}>
+        {hook && badge ? (
           <div style={{display: 'inline-block', background: '#E8202A', color: 'white', fontFamily: BODY, fontWeight: 800,
-            fontSize: 34, letterSpacing: 4, padding: '6px 16px', borderRadius: 8, marginBottom: 22,
-            opacity: interpolate(frame, [0, 6], [0, 1], {extrapolateRight: 'clamp'})}}>JUST IN</div>
+            fontSize: 34, letterSpacing: 4, padding: '6px 16px', borderRadius: 8, marginBottom: 18}}>{badge}</div>
         ) : null}
-        <div style={{fontFamily: HEAD, fontSize: size, lineHeight: 1.12, color: 'white'}}>
-          {words.map((w, i) => {
-            const s = spring({frame: frame - i * (hook ? 3 : 2), fps, config: {damping: 14, stiffness: 160}});
-            const accent = hook ? i === words.length - 1 || i === 0 : i === words.length - 1;
-            return (
-              <span key={i} style={{display: 'inline-block', marginRight: 22, marginBottom: 10,
-                transform: `translateY(${(1 - s) * 60}px) scale(${0.85 + 0.15 * s})`, opacity: s,
-                background: accent ? brand.accent : 'transparent', color: accent ? brand.accent_text : 'white',
-                padding: accent ? '0 14px' : 0, borderRadius: 8,
-                textShadow: accent ? 'none' : '0 4px 18px rgba(0,0,0,0.85)'}}>{w}</span>
-            );
-          })}
+        <HeadlineWords text={seg.onscreen} size={size} brand={brand} frame={frame} fps={fps} hook={hook} />
+      </div>
+    </AbsoluteFill>
+  );
+};
+
+function parseStat(v: string): {prefix: string; num: number; decimals: number; commas: boolean; suffix: string} | null {
+  const m = v.match(/^(.*?)(\d[\d,]*(?:\.\d+)?)(.*)$/);
+  if (!m) return null;
+  const raw = m[2];
+  return {prefix: m[1], num: parseFloat(raw.replace(/,/g, '')), decimals: (raw.split('.')[1] || '').length,
+    commas: raw.includes(','), suffix: m[3]};
+}
+
+const StatCard: React.FC<{stat: Stat; brand: Brand}> = ({stat, brand}) => {
+  const frame = useCurrentFrame();
+  const {fps} = useVideoConfig();
+  const pop = spring({frame, fps, config: {damping: 12, stiffness: 170}});
+  const k = interpolate(frame, [0, Math.round(0.7 * fps)], [0, 1], {extrapolateRight: 'clamp'});
+  const eased = 1 - Math.pow(1 - k, 3);
+  const ps = parseStat(stat.value);
+  const isYear = !!ps && Number.isInteger(ps.num) && ps.num >= 1900 && ps.num <= 2100 && !ps.commas;
+  let shown = stat.value;
+  if (ps && !isYear) {
+    const n = ps.num * eased;
+    const body = ps.commas ? n.toLocaleString('en-US', {minimumFractionDigits: ps.decimals, maximumFractionDigits: ps.decimals})
+      : n.toFixed(ps.decimals);
+    shown = `${ps.prefix}${body}${ps.suffix}`;
+  }
+  const arrow = stat.direction === 'up' ? '\u25B2' : stat.direction === 'down' ? '\u25BC' : '';
+  const arrowColor = stat.direction === 'up' ? '#22E07A' : '#FF4D4D';
+  return (
+    <AbsoluteFill>
+      <div style={{position: 'absolute', top: STAT_TOP, left: 0, right: 0, display: 'flex', justifyContent: 'center',
+        transform: `scale(${0.6 + 0.4 * pop})`, opacity: Math.min(1, pop * 1.4)}}>
+        <div style={{background: 'rgba(10,12,18,0.82)', border: `5px solid ${brand.accent}`, borderRadius: 28,
+          padding: '18px 44px 22px', textAlign: 'center', boxShadow: '0 16px 50px rgba(0,0,0,0.55)', minWidth: 520}}>
+          <div style={{fontFamily: HEAD, fontSize: 150, lineHeight: 1.05, color: 'white', display: 'flex',
+            alignItems: 'center', justifyContent: 'center', gap: 18}}>
+            {arrow ? <span style={{color: arrowColor, fontSize: 92}}>{arrow}</span> : null}
+            <span>{shown}</span>
+          </div>
+          {stat.label ? (
+            <div style={{fontFamily: BODY, fontWeight: 800, fontSize: 38, color: brand.accent, letterSpacing: 2,
+              textTransform: 'uppercase', marginTop: 4}}>{stat.label}</div>
+          ) : null}
         </div>
       </div>
     </AbsoluteFill>
   );
 };
 
-const CaptionChunk: React.FC<{c: Caption; brand: Timeline['brand']}> = ({c, brand}) => {
+const CaptionChunk: React.FC<{c: Caption; brand: Brand}> = ({c, brand}) => {
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
   const now = c.start + frame / fps;
@@ -208,30 +287,56 @@ const CaptionChunk: React.FC<{c: Caption; brand: Timeline['brand']}> = ({c, bran
 
 const Credit: React.FC<{text: string}> = ({text}) => (
   <AbsoluteFill>
-    <div style={{position: 'absolute', top: 190, left: 72, color: 'rgba(255,255,255,0.85)', fontFamily: BODY,
-      fontWeight: 600, fontSize: 26, textShadow: '0 2px 6px rgba(0,0,0,0.9)'}}>Credit: {text}</div>
+    <div style={{position: 'absolute', top: 186, left: 72, color: 'rgba(255,255,255,0.9)', fontFamily: BODY,
+      fontWeight: 600, fontSize: 30, textShadow: '0 2px 6px rgba(0,0,0,0.95)'}}>Credit: {text}</div>
   </AbsoluteFill>
 );
 
 const SourcesLine: React.FC<{text: string}> = ({text}) => (
   <AbsoluteFill>
-    <div style={{position: 'absolute', top: CAPTION_Y + 170, left: 90, right: 130, textAlign: 'center',
-      color: 'rgba(255,255,255,0.8)', fontFamily: BODY, fontWeight: 600, fontSize: 28}}>{text}</div>
+    <div style={{position: 'absolute', top: CAPTION_Y - 70, left: 90, right: 130, textAlign: 'center',
+      color: 'rgba(255,255,255,0.9)', fontFamily: BODY, fontWeight: 600, fontSize: 30,
+      textShadow: '0 2px 8px rgba(0,0,0,0.95)'}}>{text}</div>
   </AbsoluteFill>
 );
 
-const EndCard: React.FC<{brand: Timeline['brand']}> = ({brand}) => {
+// closing card on a dimmed frame after the narration, so it never covers a face mid-story
+const EndCard: React.FC<{brand: Brand}> = ({brand}) => {
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
-  const s = spring({frame, fps, config: {damping: 12}});
+  const s = spring({frame, fps, config: {damping: 14, stiffness: 220}});
+  const dim = interpolate(frame, [0, 4], [0, 0.8], {extrapolateRight: 'clamp'});
   return (
-    <AbsoluteFill>
-      <div style={{position: 'absolute', top: 820, left: 0, right: 0, display: 'flex', justifyContent: 'center'}}>
-        <div style={{background: brand.accent, color: brand.accent_text, fontFamily: HEAD, fontSize: 58,
-          padding: '14px 36px', borderRadius: 16, transform: `scale(${s})`, boxShadow: '0 10px 40px rgba(0,0,0,0.5)'}}>
-          FOLLOW {brand.handle.toUpperCase()} FOR DAILY NEWS
-        </div>
+    <AbsoluteFill style={{backgroundColor: `rgba(8,10,14,${dim})`, justifyContent: 'center', alignItems: 'center'}}>
+      <div style={{transform: `scale(${0.7 + 0.3 * s})`, opacity: s, textAlign: 'center', marginTop: -120}}>
+        <div style={{display: 'inline-block', background: brand.accent, color: brand.accent_text, fontFamily: HEAD,
+          fontSize: 120, padding: '6px 40px', borderRadius: 18}}>{brand.name.toUpperCase()}</div>
+        <div style={{fontFamily: HEAD, fontSize: 84, color: 'white', marginTop: 34}}>FOLLOW {brand.handle.toUpperCase()}</div>
+        <div style={{fontFamily: BODY, fontWeight: 800, fontSize: 40, color: 'rgba(255,255,255,0.85)', marginTop: 14,
+          letterSpacing: 2}}>DAILY NEWS IN 30 SECONDS</div>
       </div>
     </AbsoluteFill>
   );
+};
+
+// ------------------------------------------------------------------ audio
+const MusicBed: React.FC<{t: Timeline}> = ({t}) => {
+  const {fps} = useVideoConfig();
+  const m = t.music!;
+  const ramp = 0.25;
+  const vol = (frame: number) => {
+    const s = frame / fps;
+    let near = Infinity;
+    for (const [a, b] of t.speech) {
+      if (s >= a - 0.1 && s <= b + 0.1) { near = 0; break; }
+      near = Math.min(near, Math.abs(s - a), Math.abs(s - b));
+    }
+    const k = near === 0 ? 0 : Math.min(1, near / ramp);
+    let v = m.duck + (m.volume - m.duck) * k;
+    if (s > t.narrationEnd) v = m.volume * 1.5;
+    const fadeIn = Math.min(1, s / 0.4);
+    const fadeOut = Math.min(1, Math.max(0, (t.duration - s) / 0.6));
+    return v * fadeIn * fadeOut;
+  };
+  return <Audio src={staticFile(m.src)} volume={vol} loop />;
 };

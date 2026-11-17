@@ -73,7 +73,7 @@ def media_index(story: Story) -> list[dict]:
             continue
         items.append({"kind": "image", "path": f"{rel}/{k['path']}", "shot": k["shot"], "why": k.get("why", ""),
                       "credit": c.get("credit", ""), "rights": c.get("rights", "third_party"),
-                      "width": c.get("w", 0), "height": c.get("h", 0)})
+                      "width": c.get("w", 0), "height": c.get("h", 0), "source_url": c.get("url", "")})
     for c in st.get("clips", []):
         p = c.get("vertical") or c["path"]
         if not (f / p).exists():
@@ -84,8 +84,38 @@ def media_index(story: Story) -> list[dict]:
                       "source_url": c.get("source_url", "")})
     for i, it in enumerate(items, 1):
         it["id"] = f"m{i:02d}"
+    _annotate(story, items)
     write_json(story.p("media_index.json"), items)
     return items
+
+
+def _annotate(story: Story, items: list[dict]) -> None:
+    """Faces, crop focus and the screenshot/chart flag for each item (cached by file size + mtime)."""
+    from .media_analysis import analyze_clip, analyze_image
+    cache_p = story.p("media", "analysis.json")
+    cache = read_json(cache_p, {}) or {}
+    for it in items:
+        p = story.p(it["path"])
+        key = f"{it['path']}|{p.stat().st_size}|{int(p.stat().st_mtime)}"
+        if key not in cache:
+            hint = f"{it.get('shot', '')} {it.get('why', '')}"
+            try:
+                cache[key] = (analyze_image if it["kind"] == "image" else analyze_clip)(p, hint)
+            except Exception as e:  # noqa: BLE001 - analysis is an enhancement, never a blocker
+                cache[key] = {"faces": [], "focus": [0.5, 0.45], "graphic": False, "error": str(e)[:120]}
+        it.update({k: cache[key].get(k) for k in ("faces", "focus", "graphic", "aspect")})
+        it["blocked"] = _blocked(it)
+    write_json(cache_p, cache)
+
+
+def _blocked(it: dict) -> bool:
+    """Stock-site previews are watermarked by design; such items stay in the index (ids are stable) but may
+    not be used."""
+    from .util import domain
+    s = load_settings()
+    doms = [d.lower() for d in s.get("media.blocked_domains", []) or []]
+    hay = f"{it.get('credit', '')} {domain(it.get('source_url', ''))}".lower()
+    return any(d in hay or d.split(".")[0] in hay.split() for d in doms)
 
 
 def assess(story: Story) -> tuple[list[str], list[str]]:
@@ -97,8 +127,8 @@ def assess(story: Story) -> tuple[list[str], list[str]]:
     f = media_folder(story)
     if not f:
         return ["No media folder exists: `nm start` was never run."], ["Start the story and collect media."]
-    # every kept item counts for the reel; non-official rights are flagged for a human at QC
-    usable = items
+    # every kept item counts for the reel (non-official rights are flagged at QC), except watermarked stock
+    usable = [x for x in items if not x.get("blocked")]
     need = int(s.get("media.min_items", 4))
     if len(usable) < need:
         problems.append(f"Only {len(usable)} photos/clips are kept; the reel needs at least {need}.")

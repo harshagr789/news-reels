@@ -1,14 +1,133 @@
-"""Build timeline.json: everything a renderer needs (segments with media, onscreen text, captions)."""
+"""Build timeline.json: everything a renderer needs. Segments are split into short shots (cut at caption
+boundaries), photos are cropped to fill 9:16 around faces/subjects, and the theme picks colours, music
+and SFX. Renderers (Remotion, ffmpeg) only draw what is described here."""
 from __future__ import annotations
 
 import math
+from datetime import datetime, timezone
 
+from . import articles
+from .audio_assets import stage_audio
 from .config import load_settings
 from .state import Story
+from .themes import story_theme
 from .util import read_json, write_json
 from .voice import caption_chunks
 
-MOTIONS = ["zoom-in", "pan-left", "zoom-out", "pan-right"]
+W, H = 1080, 1920
+TEXT_ZONES = {"headline": (210, 480), "captions": (1120, 1280), "stat": (800, 1060)}
+
+
+def _cuts(start: float, end: float, k: int, candidates: list[float], min_len: float = 1.0,
+          max_len: float = 99.0) -> list[float]:
+    """k-1 cut times between start and end, snapped to caption-chunk starts when one is close and the
+    snap keeps every shot within max_len."""
+    cuts = []
+    for j in range(1, k):
+        ideal = start + (end - start) * j / k
+        prev = cuts[-1] if cuts else start
+        left = k - j  # shots still to place after this cut
+        near = [c for c in candidates if min_len <= c - prev <= max_len and end - c >= min_len * left
+                and (end - c) / left <= max_len and abs(c - ideal) < 0.8]
+        cuts.append(min(near, key=lambda c: abs(c - ideal)) if near else ideal)
+    return cuts
+
+
+def _crop(m: dict) -> dict:
+    """object-position (0-1) that centres the focus point in a 1080x1920 cover crop, and where the focus
+    lands in the frame (transform origin for zooms)."""
+    a = m.get("aspect") or 16 / 9
+    fx, fy = (m.get("focus") or [0.5, 0.45])
+    if a >= W / H:  # wider than 9:16: horizontal slack
+        wi, hi = H * a, H
+    else:
+        wi, hi = W, W / a
+    px = min(1, max(0, (fx * wi - W / 2) / (wi - W))) if wi > W + 1 else 0.5
+    py = min(1, max(0, (fy * hi - H / 2) / (hi - H))) if hi > H + 1 else 0.5
+    ox, oy = (wi - W) * px, (hi - H) * py
+    return {"pos": [round(px, 3), round(py, 3)],
+            "origin": [round(min(1, max(0, (fx * wi - ox) / W)), 3), round(min(1, max(0, (fy * hi - oy) / H)), 3)],
+            "scaled": [wi, hi], "offset": [ox, oy]}
+
+
+def _face_warnings(m: dict, crop: dict, scale: float) -> list[str]:
+    out = []
+    ox, oy = crop["offset"]
+    wi, hi = crop["scaled"]
+    cx, cy = crop["origin"][0] * W, crop["origin"][1] * H
+    for (x, y, fw, fh) in m.get("faces") or []:
+        top = (y * hi - oy - cy) * scale + cy
+        bot = ((y + fh) * hi - oy - cy) * scale + cy
+        left = (x * wi - ox - cx) * scale + cx
+        right = ((x + fw) * wi - ox - cx) * scale + cx
+        if right < 0 or left > W or bot < 0 or top > H:
+            continue
+        for zone, (z0, z1) in TEXT_ZONES.items():
+            if zone == "stat":
+                continue
+            if max(0, min(bot, z1) - max(top, z0)) / max(1, bot - top) > 0.35:
+                out.append(zone)
+    return sorted(set(out))
+
+
+def _variant(m: dict | None, v: int, n: int, dur: float, block: int) -> dict:
+    """Shot description for media `m`; v = which of `block` consecutive shots of the same item this is."""
+    if not m:
+        return {"kind": "card", "src": None, "credit": "", "zoom": [1.0, 1.06], "origin": [0.5, 0.5]}
+    base = {"src": m["path"], "credit": m.get("credit", ""), "rights": m.get("rights", ""),
+            "graphic": bool(m.get("graphic"))}
+    if m["kind"] == "clip":
+        clip_len = float(m.get("duration") or 8)
+        trim = round(min(max(0.0, clip_len - dur), clip_len * v / max(1, block)), 2)
+        return {**base, "kind": "video", "trim": trim, "loop": clip_len - trim < dur, "clipLen": clip_len,
+                "zoom": [1.0, 1.06] if v % 2 == 0 else [1.32, 1.38], "origin": [0.5, 0.42], "fit": "cover"}
+    if m.get("graphic") or (m.get("aspect") or 1) > 2.4:
+        # charts, screenshots, panoramas: show all of it on a blurred backdrop
+        return {**base, "kind": "image", "fit": "contain", "zoom": [1.0, 1.05], "origin": [0.5, 0.42]}
+    crop = _crop(m)
+    style = ["push", "punch", "pan"][v % 3] if block > 1 else ["push", "pan"][n % 2]
+    zoom = {"push": [1.03, 1.13], "punch": [1.28, 1.36], "pan": [1.08, 1.08]}[style]
+    shot = {**base, "kind": "image", "fit": "cover", "pos": crop["pos"], "origin": crop["origin"], "zoom": zoom,
+            "style": style}
+    if style == "pan":
+        if crop["scaled"][0] > W + 1:
+            p = crop["pos"][0]
+            shot["panX"] = [round(max(0, p - 0.18), 3), round(min(1, p + 0.18), 3)]
+        else:
+            shot["zoom"] = [1.14, 1.04]
+    shot["faceWarnings"] = _face_warnings(m, crop, max(shot["zoom"]))
+    return shot
+
+
+def _fresh(story: Story, hours: float) -> bool:
+    d = read_json(story.p("dossier.json"), {}) or {}
+    ids = {x["id"] for x in d.get("sources", [])}
+    newest = None
+    for src in articles.sources(story):
+        if src["id"] not in ids or not src.get("published"):
+            continue
+        try:
+            t = datetime.fromisoformat(str(src["published"]).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        t = t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+        newest = t if newest is None or t > newest else newest
+    run = read_json(story.run_dir / "run.json", {}) or {}
+    try:
+        ref = datetime.fromisoformat(str(run.get("created", "")).replace("Z", "+00:00"))
+    except ValueError:
+        ref = datetime.now(timezone.utc)
+    return bool(newest and (ref - newest).total_seconds() <= hours * 3600)
+
+
+def speech_spans(ws: list[dict], gap: float = 0.35) -> list[list[float]]:
+    spans: list[list[float]] = []
+    for w in ws:
+        if spans and w["start"] - spans[-1][1] <= gap:
+            spans[-1][1] = w["end"]
+        else:
+            spans.append([w["start"], w["end"]])
+    return [[round(a, 3), round(b, 3)] for a, b in spans]
 
 
 def build_timeline(story: Story) -> dict:
@@ -19,45 +138,82 @@ def build_timeline(story: Story) -> dict:
     dossier = read_json(story.p("dossier.json"), {}) or {}
     media = {m["id"]: m for m in read_json(story.p("media_index.json"), []) or []}
     run = read_json(story.run_dir / "run.json", {}) or {}
+    theme = story_theme(story.spec)
     ws = voice["words"]
-    total = voice["duration"] + float(s.get("render.tail_s", 0.8))
+    narration_end = voice["duration"]
+    total = narration_end + float(s.get("render.tail_s", 1.6))
+    max_shot = float(s.get("render.max_shot_s", 3.2))
+    captions = caption_chunks(ws)
 
     seg_starts = []
     for i, _ in enumerate(script["segments"]):
         first = next((w["start"] for w in ws if w["seg"] == i), None)
-        seg_starts.append(0.0 if i == 0 else (first if first is not None else seg_starts[-1]))
-    segments = []
+        seg_starts.append(0.0 if i == 0 else (max(seg_starts[-1], first - 0.05) if first is not None
+                                              else seg_starts[-1]))
+    segments, shots, warnings = [], [], []
     for i, g in enumerate(script["segments"]):
         start = seg_starts[i]
-        end = seg_starts[i + 1] if i + 1 < len(seg_starts) else total
-        m = media.get(g.get("media"))
-        if m:
-            med = {"kind": "video" if m["kind"] == "clip" else "image", "src": m["path"], "credit": m.get("credit", ""),
-                   "rights": m.get("rights", ""), "duration": m.get("duration"), "motion": MOTIONS[i % len(MOTIONS)],
-                   "loop": m["kind"] == "clip" and (m.get("duration") or 0) < (end - start),
-                   "fit": "cover" if m["kind"] == "clip" or _portraitish(m) else "blur-fill"}
-        else:
-            med = {"kind": "card", "src": None, "credit": "", "motion": MOTIONS[i % len(MOTIONS)]}
-        segments.append({"role": g["role"], "start": round(start, 3), "end": round(end, 3),
-                         "onscreen": g.get("onscreen", ""), "text": g["text"], "media": med})
+        end = seg_starts[i + 1] if i + 1 < len(seg_starts) else narration_end + 0.2
+        ids = g.get("media") if isinstance(g.get("media"), list) else [g.get("media")]
+        ids = [x for x in ids if x] or ["card"]
+        k = max(len(ids), math.ceil(max(end - start, 0.1) / max_shot))
+        cands = [c["start"] for c in captions if start + 0.5 < c["start"] < end - 0.5]
+        bounds = [start] + _cuts(start, end, k, cands, max_len=max_shot) + [end]
+        owner = [ids[min(len(ids) - 1, j * len(ids) // k)] for j in range(k)]  # contiguous blocks per id
+        for j in range(k):
+            mid = owner[j]
+            sh = _variant(media.get(mid) if mid != "card" else None, owner[:j].count(mid), len(shots),
+                          bounds[j + 1] - bounds[j], owner.count(mid))
+            if sh.get("fit") == "contain" and isinstance(g.get("stat"), dict):
+                sh["compact"] = True  # keep the whole chart above the stat card
+            sh.update({"start": round(bounds[j], 3), "end": round(bounds[j + 1], 3), "seg": i, "media": mid,
+                       "transition": "fade" if j == 0 and i > 0 else ("cut" if j else "none")})
+            for z in sh.pop("faceWarnings", []):
+                warnings.append(f"segment {i + 1} shot {j + 1} ({mid}): a face may sit under the {z}")
+            shots.append(sh)
+        seg = {"role": g["role"], "start": round(start, 3), "end": round(end, 3),
+               "onscreen": g.get("onscreen", "").replace('"', "").replace("\u201c", "").replace("\u201d", ""),
+               "text": g["text"]}
+        if isinstance(g.get("stat"), dict):
+            seg["stat"] = {"value": str(g["stat"].get("value", "")), "label": str(g["stat"].get("label", "")),
+                           "direction": g["stat"].get("direction", "none"),
+                           "at": round(min(end - 0.8, start + 0.35), 3)}
+        segments.append(seg)
+    shots[-1]["end"] = round(total, 3)  # the last shot runs on under the closing card
 
+    themes = s.get("brand.themes", {}) or {}
+    th = themes.get(theme) if isinstance(themes.get(theme), dict) else {}
+    brand = {k: v for k, v in (s.get("brand", {}) or {}).items() if k != "themes"}
+    brand.update({k: v for k, v in th.items() if k in ("accent", "accent_text")})
     outlets = []
     for x in dossier.get("sources", []):
         o = x.get("outlet") or x.get("outlet_key")
         if o and o not in outlets:
             outlets.append(o)
+    audio = stage_audio(story.dir, theme)
+    sfx_scale = float(s.get("audio.sfx_volume", 0.35)) / 0.35
+    sfx = []
+    if audio.get("sfx"):
+        sfx += [{"at": sh["start"] - 0.12, "src": audio["sfx"]["whoosh"],
+                 "volume": 0.55 if sh["transition"] == "fade" else 0.3} for sh in shots[1:]]
+        sfx += [{"at": seg["stat"]["at"], "src": audio["sfx"]["pop"], "volume": 0.6}
+                for seg in segments if seg.get("stat")]
+        sfx.append({"at": narration_end + 0.05, "src": audio["sfx"]["whoosh"], "volume": 0.5})
     tl = {
-        "fps": fps, "width": int(s.get("render.width", 1080)), "height": int(s.get("render.height", 1920)),
+        "version": 2, "fps": fps, "width": W, "height": H,
         "durationInFrames": int(math.ceil(total * fps)), "duration": round(total, 3),
-        "brand": s.get("brand", {}), "kicker": str(run.get("area", "")).upper()[:24],
+        "narrationEnd": round(narration_end, 3), "theme": theme, "brand": brand,
+        "kicker": th.get("label") or str(run.get("area", "")).upper()[:24],
+        "badge": "JUST IN" if _fresh(story, float(s.get("render.fresh_hours", 6))) else "",
         "title": script.get("title") or dossier.get("headline", ""),
-        "audio": voice["audio"], "segments": segments, "captions": caption_chunks(ws),
+        "audio": voice["audio"], "segments": segments, "shots": shots, "captions": captions,
+        "speech": speech_spans(ws),
+        "music": ({"src": audio["music"]["src"], "label": audio["music"]["label"],
+                   "volume": float(s.get("audio.music_volume", 0.16)), "duck": float(s.get("audio.music_duck", 0.06))}
+                  if audio.get("music") else None),
+        "sfx": [{**x, "at": round(x["at"], 3), "volume": round(x["volume"] * sfx_scale, 3)} for x in sfx if x["at"] >= 0],
         "sourcesLine": "Sources: " + ", ".join(outlets[:3]) if outlets else "",
+        "warnings": warnings,
     }
     write_json(story.p("timeline.json"), tl)
     return tl
-
-
-def _portraitish(m: dict) -> bool:
-    w, h = m.get("width") or 0, m.get("height") or 0
-    return bool(w and h and h / w >= 1.2)

@@ -3,6 +3,9 @@ __pycache__/
 *.pyc
 .pytest_cache/
 runs/
+assets/generated/
+assets/music/**/*.mp3
+assets/music/**/*.wav
 remotion/node_modules/
 remotion/out/
 *.egg-info/

@@ -1,0 +1,23 @@
+# Respellings applied to the text sent to the voice engine only. Captions and on-screen text keep the
+# script's spelling. Keys are matched as whole words, case-sensitively (possessives like "ICRA's" too).
+# Add entries when the QC "heard" transcript shows a word was mispronounced.
+ICRA: Ikra
+CRISIL: Krisil
+SEBI: Sebi
+EMIs: E M Is
+EMI: E M I
+FIIs: F I Is
+FII: F I I
+DIIs: D I Is
+NSE: N S E
+BSE: B S E
+IPO: I P O
+IPOs: I P Os
+GDP: G D P
+CPI: C P I
+GST: G S T
+BCCI: B C C I
+ISRO: Isro
+NASA: Nasa
+Geojit: Jeo-jit
+Skyroot: Sky-root

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import difflib
 import hashlib
 import json
 import os
@@ -48,7 +49,7 @@ def script_tokens(script: dict) -> list[dict]:
 
 
 def spoken_text(script: dict) -> str:
-    return " ".join(g["text"].strip() for g in script["segments"])
+    return tts_text(" ".join(g["text"].strip() for g in script["segments"]))
 
 
 # ------------------------------------------------------------------ engines
@@ -141,7 +142,7 @@ def sarvam_segments(script: dict, cache_dir: Path, theme: str | None = None) -> 
     cache_dir.mkdir(parents=True, exist_ok=True)
     out = []
     for g in script["segments"]:
-        text = g["text"].strip()
+        text = tts_text(g["text"].strip())
         ident = json.dumps([cfg["model"], cfg["speaker"], cfg["language"], cfg["pace"], cfg["sample_rate"],
                             cfg["temperature"], text], ensure_ascii=False)
         p = cache_dir / f"sarvam_{hashlib.sha1(ident.encode()).hexdigest()[:16]}.wav"
@@ -223,26 +224,100 @@ def vosk_words(audio: Path, vocab: list[str], model_dir: Path) -> list[dict]:
             if w.get("word") and w["word"] != "[unk]"]
 
 
-def segment_word_times(script: dict, parts: list[Path], windows: list[tuple[float, float]]) -> tuple[list, str]:
-    """Word timings inside each segment: Vosk alignment against the script, else spread by length."""
+def segment_word_times(script: dict, parts: list[Path], windows: list[tuple[float, float]]) -> tuple[list, str, list, list]:
+    """Word timings inside each segment from an ASR alignment against the script (Whisper, else Vosk, else
+    spread by length). Also returns what the ASR heard per segment and script words it did not hear
+    (possible mispronunciations)."""
     tokens = script_tokens(script)
     vocab = [w for t in tokens for w in re.findall(r"[a-z']+", t["text"].lower())] + NUMBER_WORDS
-    model = vosk_model_path()
-    method = "vosk" if model else "estimated"
-    out = []
+    engine = load_settings().get("voice.timing", "whisper")
+    model = None if engine == "whisper" else vosk_model_path()
+    method = engine if engine == "whisper" else ("vosk" if model else "estimated")
+    out, heard_all, flags = [], [], []
     for i, (p, (st, en)) in enumerate(zip(parts, windows)):
         seg = [t for t in tokens if t["seg"] == i]
         bounds = []
-        if model:
-            try:
+        try:
+            if method == "whisper":
+                bounds = whisper_words(p)
+            elif model:
                 bounds = vosk_words(p, vocab, model)
-            except Exception:  # noqa: BLE001
-                method = "vosk+estimated"
+        except Exception:  # noqa: BLE001
+            if method == "whisper":  # e.g. model not downloadable: fall back to Vosk from here on
+                model = vosk_model_path()
+                method = "vosk" if model else "estimated"
+                try:
+                    bounds = vosk_words(p, vocab, model) if model else []
+                except Exception:  # noqa: BLE001
+                    bounds = []
+        heard = " ".join(b["text"] for b in bounds)
+        heard_all.append(heard)
+        heard_words = [norm(b["text"]) for b in bounds]
+        heard_ok = {norm(k): [norm(x) for x in (v or [])] for k, v in (load_settings().get("voice.heard_ok") or {}).items()}
+        for t in seg:
+            nt = norm(t["text"])
+            base = re.sub(r"s$", "", nt) if nt not in heard_ok else nt
+            if any(alt and alt in hw for alt in heard_ok.get(nt, heard_ok.get(base, [])) for hw in heard_words):
+                continue  # a name the recogniser writes differently although it is said right
+            if bounds and len(nt) >= 3 and nt.isalpha() and nt not in NUMBER_WORDS:
+                best = max((difflib.SequenceMatcher(None, nt, hw).ratio() for hw in heard_words if hw), default=0)
+                if best < 0.6:  # near-misses ("Skyroot" ~ "Skyroad") are recognition noise, not the voice
+                    flags.append(t["text"].strip(".,!?;:"))
         ws = align(seg, bounds, en - st) if bounds else _even(seg, en - st, lead=0.05)
         for w in ws:
             w["start"], w["end"] = round(w["start"] + st, 3), round(w["end"] + st, 3)
         out += ws
-    return out, method
+    return out, method, heard_all, flags
+
+
+_whisper_lock = threading.Lock()
+_whisper_model = None
+
+
+def whisper_words(audio: Path) -> list[dict]:
+    import numpy as np
+    from faster_whisper import WhisperModel
+    global _whisper_model
+    with _whisper_lock:
+        if _whisper_model is None:
+            name = load_settings().get("voice.whisper_model", "small.en")
+            _whisper_model = WhisperModel(name, device="cpu", compute_type="int8")
+        pcm = subprocess.run(["ffmpeg", "-v", "error", "-i", str(audio), "-ar", "16000", "-ac", "1", "-f", "f32le", "-"],
+                             capture_output=True, check=True).stdout
+        segs, _ = _whisper_model.transcribe(np.frombuffer(pcm, np.float32), word_timestamps=True, language="en",
+                                            beam_size=1, condition_on_previous_text=False)
+        return [{"text": w.word.strip(), "start": float(w.start), "end": float(w.end)}
+                for s in segs for w in (s.words or []) if w.word.strip()]
+
+
+# ------------------------------------------------------------------ pronunciation respellings
+_pron_cache: tuple[str, list] | None = None
+
+
+def _respellings() -> list[tuple[re.Pattern, str]]:
+    global _pron_cache
+    import yaml
+
+    from .config import ROOT
+    p = load_settings().get("voice.pronunciations")
+    if not p:
+        return []
+    path = Path(p) if Path(p).is_absolute() else ROOT / p
+    key = f"{path}|{path.stat().st_mtime if path.exists() else 0}"
+    if _pron_cache and _pron_cache[0] == key:
+        return _pron_cache[1]
+    table = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.exists() else {}
+    rules = [(re.compile(rf"(?<![\w-]){re.escape(str(k))}(?=(?:['\u2019]s)?\b)"), str(v))
+             for k, v in sorted(table.items(), key=lambda kv: -len(str(kv[0])))]
+    _pron_cache = (key, rules)
+    return rules
+
+
+def tts_text(text: str) -> str:
+    """Text actually sent to the voice engine: respell words it mispronounces (captions keep the script)."""
+    for rx, rep in _respellings():
+        text = rx.sub(rep, text)
+    return text
 
 
 # ------------------------------------------------------------------ alignment
@@ -300,6 +375,14 @@ def align(tokens: list[dict], bounds: list[dict], duration: float) -> list[dict]
 
 
 def caption_chunks(ws: list[dict], max_words: int = 3, max_chars: int = 20, gap_hold: float = 0.6) -> list[dict]:
+    merged: list[dict] = []
+    for w in ws:  # punctuation-only tokens ("—", "-") ride on the previous word instead of showing alone
+        if merged and not re.search(r"\w", w["text"]):
+            merged[-1] = {**merged[-1], "text": merged[-1]["text"] + ("," if w["text"] in ("—", "–", "-") else w["text"]),
+                          "end": max(merged[-1]["end"], w["end"])}
+        else:
+            merged.append(w)
+    ws = merged
     chunks, cur = [], []
     for w in ws:
         if cur and (len(cur) >= max_words or w["seg"] != cur[-1]["seg"]
@@ -416,17 +499,21 @@ def make_voice(story: Story) -> dict:
     final = ad / "voiceover.wav"
     loudnorm(raw, final, float(s.get("voice.loudness_lufs", -14)))
     dur = ffprobe_duration(final)
+    heard, flags = [], []
     if timing[0] == "sarvam":
-        ws, method = segment_word_times(script, timing[1], timing[2])
+        ws, method, heard, flags = segment_word_times(script, timing[1], timing[2])
     elif timing[0] == "engine":
         ws, method = align(tokens, timing[1], dur), "engine"
     else:
         ws, method = _even(tokens, dur), "estimated"
     data = {"audio": "audio/voiceover.wav", "duration": round(dur, 3), "provider": used, "voice": voice_id,
-            "theme": theme, "timing": method, "fallback_from": errors, "words": ws}
+            "theme": theme, "timing": method, "fallback_from": errors, "heard": heard,
+            "possibly_mispronounced": flags, "words": ws}
     write_json(ad / "words.json", data)
     res = {"duration": round(dur, 2), "words": len(ws), "provider": used, "theme": theme, "voice": voice_id,
            "timing": method}
+    if flags:
+        res["possibly_mispronounced"] = flags
     if errors:
         res["fallback_from"] = errors
     return res

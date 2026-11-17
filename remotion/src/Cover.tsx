@@ -1,0 +1,36 @@
+import React from 'react';
+import {AbsoluteFill, Img, OffthreadVideo, staticFile} from 'remotion';
+import {BODY, HEAD, HeadlineWords} from './NewsReel';
+import type {Timeline} from './types';
+
+// Reel cover / thumbnail. Instagram's profile grid shows only the middle 3:4 (y 240-1680), so everything
+// important sits inside that band.
+export const Cover: React.FC<Timeline> = (t) => {
+  const pick = t.shots.find((s) => s.kind === 'image' && !s.graphic) || t.shots.find((s) => s.kind === 'video')
+    || t.shots[0];
+  const hook = t.segments[0];
+  const src = pick && pick.src ? staticFile(pick.src) : null;
+  const [px, py] = pick?.pos || [0.5, 0.5];
+  return (
+    <AbsoluteFill style={{backgroundColor: '#0b0d12'}}>
+      {src && pick.kind === 'video' ? (
+        <OffthreadVideo src={src} muted startFrom={Math.round((pick.trim || 0) * t.fps)}
+          style={{width: '100%', height: '100%', objectFit: 'cover'}} />
+      ) : src ? (
+        <Img src={src} style={{width: '100%', height: '100%', objectFit: 'cover', objectPosition: `${px * 100}% ${py * 100}%`}} />
+      ) : null}
+      <AbsoluteFill style={{background: 'linear-gradient(180deg, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.1) 30%, ' +
+        'rgba(0,0,0,0.35) 55%, rgba(0,0,0,0.88) 85%, rgba(0,0,0,0.95) 100%)'}} />
+      <div style={{position: 'absolute', top: 300, left: 70, display: 'flex', alignItems: 'center', gap: 18}}>
+        <div style={{background: t.brand.accent, color: t.brand.accent_text, fontFamily: HEAD, fontSize: 52,
+          padding: '6px 22px', borderRadius: 10}}>{t.brand.name.toUpperCase()}</div>
+        {t.kicker ? <div style={{color: 'white', fontFamily: BODY, fontWeight: 800, fontSize: 38, letterSpacing: 4,
+          textShadow: '0 2px 8px rgba(0,0,0,0.8)'}}>{t.kicker}</div> : null}
+      </div>
+      <div style={{position: 'absolute', left: 70, right: 90, bottom: 300}}>
+        <HeadlineWords text={hook?.onscreen || t.title} size={150} brand={t.brand} frame={30} fps={t.fps} hook
+          accentAll={false} />
+      </div>
+    </AbsoluteFill>
+  );
+};
