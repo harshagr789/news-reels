@@ -228,7 +228,7 @@ const StatCard: React.FC<{stat: Stat; brand: Brand}> = ({stat, brand}) => {
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
   const pop = spring({frame, fps, config: {damping: 12, stiffness: 170}});
-  const k = interpolate(frame, [0, Math.round(0.7 * fps)], [0, 1], {extrapolateRight: 'clamp'});
+  const k = interpolate(frame, [0, Math.round(0.45 * fps)], [0, 1], {extrapolateRight: 'clamp'});
   const eased = 1 - Math.pow(1 - k, 3);
   const ps = parseStat(stat.value);
   const isYear = !!ps && Number.isInteger(ps.num) && ps.num >= 1900 && ps.num <= 2100 && !ps.commas;

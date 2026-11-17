@@ -27,7 +27,7 @@ export const Cover: React.FC<Timeline> = (t) => {
         {t.kicker ? <div style={{color: 'white', fontFamily: BODY, fontWeight: 800, fontSize: 38, letterSpacing: 4,
           textShadow: '0 2px 8px rgba(0,0,0,0.8)'}}>{t.kicker}</div> : null}
       </div>
-      <div style={{position: 'absolute', left: 70, right: 90, bottom: 300}}>
+      <div style={{position: 'absolute', left: 70, right: 90, bottom: 400}}>
         <HeadlineWords text={hook?.onscreen || t.title} size={150} brand={t.brand} frame={30} fps={t.fps} hook
           accentAll={false} />
       </div>
