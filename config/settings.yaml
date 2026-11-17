@@ -50,10 +50,21 @@ script:
   max_attempts: 3
 
 voice:
-  provider: edge                      # edge (neural, word timings) | sapi (offline Windows voice)
-  voice: en-US-AndrewMultilingualNeural
-  rate: "+8%"
+  provider: sarvam    # sarvam (Bulbul, needs SARVAM_API_KEY) | edge (free Edge neural voices) | sapi (offline)
+  fallback: edge      # used when the provider fails (no key, no credits, outage); null = only sapi
   loudness_lufs: -14
+  sarvam:             # https://docs.sarvam.ai/api-reference/text-to-speech/convert
+    model: bulbul:v4-flash          # Rs 1 per 1,000 chars; bulbul:v3 = Rs 3 (speakers: shubh, ritu, ...)
+    speaker: shubh_en_narration     # v4-flash persona ids: <name>_<lang>_<style>, e.g. simran_en_narration, ritu_en_reels
+    language: en-IN
+    pace: 1.05                      # 0.5-2.0
+    sample_rate: 24000
+    temperature: 0.6                # lower = steadier, higher = more expressive
+    gap_s: 0.15                     # pause between script segments (each segment is one request)
+  edge:
+    voice: en-US-AndrewMultilingualNeural
+    rate: "+8%"
+  vosk_model: null    # word timing for Sarvam audio; default finds or downloads vosk-model-small-en-us-0.15
 
 render:
   engine: remotion    # remotion | ffmpeg

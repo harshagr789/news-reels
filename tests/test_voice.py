@@ -1,0 +1,82 @@
+import base64
+import json
+import subprocess
+
+import pytest
+
+from newsreels import voice
+from newsreels.state import Story
+from newsreels.util import read_json, write_json
+
+
+def _wav(seconds: float) -> bytes:
+    return subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"sine=frequency=300:duration={seconds}",
+                           "-ar", "24000", "-ac", "1", "-f", "wav", "-"], capture_output=True, check=True).stdout
+
+
+class FakeResp:
+    def __init__(self, status, body):
+        self.status_code, self._body, self.text = status, body, json.dumps(body)
+
+    def json(self):
+        return self._body
+
+
+@pytest.fixture
+def sarvam(monkeypatch):
+    calls = []
+
+    def post(url, json=None, headers=None, timeout=None):
+        calls.append(json)
+        assert headers["api-subscription-key"] == "test-key"
+        secs = 0.5 + 0.05 * len(json["text"].split())
+        return FakeResp(200, {"request_id": "r", "audios": [base64.b64encode(_wav(secs)).decode()]})
+
+    monkeypatch.setenv("SARVAM_API_KEY", "test-key")
+    monkeypatch.setattr(voice.requests, "post", post)
+    monkeypatch.setattr(voice, "vosk_model_path", lambda: None)  # offline: estimated timing inside segments
+    return calls
+
+
+SCRIPT = {"segments": [{"text": "RBI may hike rates again."}, {"text": "Inflation hit six point one percent."},
+                       {"text": "Will your EMI rise?"}]}
+
+
+def test_sarvam_voice_is_cached_segmented_and_timed(tmp_path, sarvam):
+    d = tmp_path / "run" / "stories" / "01_x"
+    write_json(d / "story.json", {"title": "x"})
+    write_json(d / "script.json", SCRIPT)
+    st = Story(d)
+
+    dur = voice.measure(SCRIPT, st.p("audio", "cache"))
+    assert len(sarvam) == 3 and sarvam[0]["model"] == voice.sarvam_config()["model"]
+    res = voice.make_voice(st)
+    assert len(sarvam) == 3  # the voice stage reused the segments paid for by the length check
+    assert res["provider"] == "sarvam" and res["timing"] == "estimated"
+    data = read_json(st.p("audio", "words.json"))
+    ws = data["words"]
+    assert [w["text"] for w in ws] == "RBI may hike rates again. Inflation hit six point one percent. Will your EMI rise?".split()
+    # each segment's words sit inside that segment's audio window, in order
+    gap = voice.sarvam_config()["gap_s"]
+    first_seg_end = 0.5 + 0.05 * 5
+    assert max(w["end"] for w in ws if w["seg"] == 0) <= first_seg_end + 0.01
+    assert min(w["start"] for w in ws if w["seg"] == 1) >= first_seg_end + gap - 0.01
+    assert all(a["start"] <= b["start"] for a, b in zip(ws, ws[1:]))
+    assert abs(dur - data["duration"]) < 0.3
+
+
+def test_sarvam_errors_are_clear(monkeypatch):
+    monkeypatch.setattr(voice.requests, "post", lambda *a, **k: FakeResp(403, {"error": {"message": "bad key"}}))
+    with pytest.raises(voice.TTSError, match="rejected the API key"):
+        voice._sarvam_request("hi", voice.sarvam_config(), "k")
+    monkeypatch.setattr(voice.requests, "post", lambda *a, **k: FakeResp(402, {"error": {"message": "no credits"}}))
+    with pytest.raises(voice.TTSError, match="credits exhausted"):
+        voice._sarvam_request("hi", voice.sarvam_config(), "k")
+
+
+def test_missing_key_falls_back(tmp_path, monkeypatch):
+    monkeypatch.delenv("SARVAM_API_KEY", raising=False)
+    monkeypatch.setattr(voice, "_sarvam_key", lambda: "")
+    with pytest.raises(voice.TTSError, match="SARVAM_API_KEY is not set"):
+        voice.sarvam_segments(SCRIPT, tmp_path)
+    assert voice.provider_order()[:2] == ["sarvam", "edge"]

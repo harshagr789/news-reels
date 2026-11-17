@@ -24,7 +24,7 @@ area ──► 1a SCOUT ──► stories.json (3 picks + reserves)
                    1b RESEARCH  agent: search -> fetch -> replace failed sources -> dossier.json
                    2  MEDIA     agent: news-media-agent (photos + official clips) + supervisor follow-ups
                    3  SCRIPT    agent: script.json (hook, beats, question), checked against the dossier
-                   4a VOICE     edge-tts neural voice + exact word timings, loudness -14 LUFS
+                   4a VOICE     Sarvam Bulbul per segment (+ Vosk word timing) or edge-tts, -14 LUFS
                    4b TIMELINE  timeline.json: segments, media, onscreen text, caption chunks
                    4c RENDER    Remotion template (ffmpeg fallback) -> render/reel.mp4
                    4d QC        duration, resolution, black frames, loudness, contact sheet, reviewer agent
@@ -114,9 +114,24 @@ and the **news-pipeline feeds**. Choose engines in `search.engines`.
 
 ## Voice
 
-`voice.provider: edge` uses Microsoft Edge's neural voices through `edge-tts` (online, free) and gets
-word timings from the engine, so captions use the script's exact words. `sapi` is an offline fallback
-(Windows voice, estimated timings). The final mix is normalised to -14 LUFS.
+`voice.provider` picks the narrator; if it fails (no key, no credits, outage) the pipeline falls back to
+`voice.fallback` and records why in the voice stage result and `audio/words.json`.
+
+- **sarvam** (default): Sarvam AI **Bulbul** (`bulbul:v4-flash`, ₹1 per 1,000 characters, about ₹0.5 per
+  reel; Indian-English voices). Each script segment is one request, cached in `audio/cache/`, so the
+  script's length check and the voice stage pay once and scene cuts land exactly between segments.
+  Sarvam's API returns no word timings, so words are timed inside each segment by an offline **Vosk**
+  alignment against the script (median error ~0.1 s; the small English model is reused from
+  whiteboard-video-pipeline or downloaded once). Audio generated with consumed credits, including the
+  free ₹100, comes with Sarvam's commercial production licence.
+  Set the key once (never commit it): `setx SARVAM_API_KEY "<key>"`.
+  Pick a speaker by ear: `python -m newsreels voices` writes samples to `runs/_voices/`; then set
+  `voice.sarvam.speaker` (v4-flash persona ids such as `shubh_en_narration`, `simran_en_narration`,
+  `ritu_en_reels`).
+- **edge**: Microsoft Edge neural voices through `edge-tts` (free, online), with engine word timings.
+- **sapi**: offline Windows voice with estimated timings (last resort).
+
+The final mix is normalised to -14 LUFS.
 
 ## Rights
 

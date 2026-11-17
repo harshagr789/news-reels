@@ -1,15 +1,38 @@
 """Step 4a/4b: narration with word timings. Caption text is always the script's own words; the TTS
-engine only supplies timing."""
+engine only supplies timing.
+
+Providers: `sarvam` (Bulbul via api.sarvam.ai; one request per script segment, word timing from an
+offline Vosk alignment), `edge` (Edge neural voices with engine word boundaries), `sapi` (offline)."""
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import json
+import os
 import re
 import subprocess
+import threading
+import time
+import zipfile
 from pathlib import Path
+
+import requests
 
 from .config import load_settings
 from .state import Story
 from .util import read_json, words, write_json
+
+SARVAM_URL = "https://api.sarvam.ai/text-to-speech"
+VOSK_MODEL = "vosk-model-small-en-us-0.15"
+VOSK_URL = f"https://alphacephei.com/vosk/models/{VOSK_MODEL}.zip"
+NUMBER_WORDS = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
+                "sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred "
+                "thousand million billion lakh crore point percent per cent and dollars rupees").split()
+
+
+class TTSError(RuntimeError):
+    pass
 
 
 def norm(t: str) -> str:
@@ -48,6 +71,173 @@ def _sapi(text: str, out_wav: Path) -> None:
           f"$s.SetOutputToWaveFile('{out_wav}'); $s.Speak([Console]::In.ReadToEnd()); $s.Dispose()")
     subprocess.run(["powershell", "-NoProfile", "-Command", ps], input=text, text=True, check=True,
                    capture_output=True)
+
+
+# ------------------------------------------------------------------ Sarvam (Bulbul)
+def sarvam_config() -> dict:
+    cfg = {"model": "bulbul:v4-flash", "speaker": "shubh_en_narration", "language": "en-IN", "pace": 1.0,
+           "sample_rate": 24000, "temperature": 0.6, "gap_s": 0.15}
+    cfg.update(load_settings().get("voice.sarvam", {}) or {})
+    return cfg
+
+
+def _sarvam_request(text: str, cfg: dict, key: str) -> bytes:
+    payload = {"text": text, "language_code": cfg["language"], "speaker": cfg["speaker"], "model": cfg["model"],
+               "pace": cfg["pace"], "speech_sample_rate": int(cfg["sample_rate"]),
+               "temperature": cfg["temperature"], "output_audio_codec": "wav"}
+    for attempt in range(4):
+        try:
+            r = requests.post(SARVAM_URL, json=payload, timeout=90,
+                              headers={"api-subscription-key": key, "Content-Type": "application/json"})
+        except requests.RequestException as e:
+            if attempt == 3:
+                raise TTSError(f"Sarvam unreachable: {e}") from e
+            time.sleep(2 * (attempt + 1))
+            continue
+        if r.status_code == 200:
+            audios = r.json().get("audios") or []
+            if not audios:
+                raise TTSError("Sarvam returned no audio")
+            return base64.b64decode(audios[0])
+        try:
+            msg = r.json().get("error", {}).get("message", r.text[:200])
+        except ValueError:
+            msg = r.text[:200]
+        if r.status_code in (429, 500, 502, 503, 504) and attempt < 3:
+            time.sleep((6 if r.status_code == 429 else 2) * (attempt + 1))
+            continue
+        if r.status_code in (401, 403):
+            raise TTSError(f"Sarvam rejected the API key: {msg}. Check SARVAM_API_KEY.")
+        if r.status_code == 402:
+            raise TTSError(f"Sarvam credits exhausted: {msg}. Top up at https://indus.sarvam.ai/billing")
+        raise TTSError(f"Sarvam HTTP {r.status_code}: {msg}")
+    raise TTSError("Sarvam failed after retries")
+
+
+def _sarvam_key() -> str:
+    key = os.environ.get("SARVAM_API_KEY", "").strip()
+    if not key and os.name == "nt":  # set with `setx` after this terminal started
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
+                key = str(winreg.QueryValueEx(k, "SARVAM_API_KEY")[0]).strip()
+        except OSError:
+            key = ""
+    return key
+
+
+def sarvam_segments(script: dict, cache_dir: Path) -> list[Path]:
+    """One WAV per script segment. Cached by (voice settings, text), so the script's length check and the
+    voice stage pay for each segment once."""
+    key = _sarvam_key()
+    if not key:
+        raise TTSError("SARVAM_API_KEY is not set (run: setx SARVAM_API_KEY \"<key>\")")
+    cfg = sarvam_config()
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    out = []
+    for g in script["segments"]:
+        text = g["text"].strip()
+        ident = json.dumps([cfg["model"], cfg["speaker"], cfg["language"], cfg["pace"], cfg["sample_rate"],
+                            cfg["temperature"], text], ensure_ascii=False)
+        p = cache_dir / f"sarvam_{hashlib.sha1(ident.encode()).hexdigest()[:16]}.wav"
+        if not p.exists():
+            tmp = p.with_suffix(".part")
+            tmp.write_bytes(_sarvam_request(text, cfg, key))
+            os.replace(tmp, p)
+        out.append(p)
+    return out
+
+
+def join_segments(parts: list[Path], gap: float, out: Path) -> list[tuple[float, float]]:
+    """Concatenate segment WAVs with a short pause; returns each segment's (start, end) in the result."""
+    durs = [ffprobe_duration(p) for p in parts]
+    inputs, chains = [], []
+    for i, p in enumerate(parts):
+        inputs += ["-i", str(p)]
+        pad = f",apad=pad_dur={gap}" if i < len(parts) - 1 else ""
+        chains.append(f"[{i}:a]aresample=48000,aformat=sample_fmts=s16:channel_layouts=mono{pad}[a{i}]")
+    graph = ";".join(chains) + ";" + "".join(f"[a{i}]" for i in range(len(parts))) + \
+        f"concat=n={len(parts)}:v=0:a=1[out]"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", graph, "-map", "[out]", str(out)],
+                   check=True, capture_output=True)
+    windows, t = [], 0.0
+    for d in durs:
+        windows.append((round(t, 3), round(t + d, 3)))
+        t += d + gap
+    return windows
+
+
+# ------------------------------------------------------------------ Vosk word timing (offline)
+_vosk_lock = threading.Lock()
+_vosk_model = None
+
+
+def vosk_model_path() -> Path | None:
+    s = load_settings()
+    base = Path(os.environ.get("LOCALAPPDATA", Path.home()))
+    cands = [Path(s.get("voice.vosk_model"))] if s.get("voice.vosk_model") else []
+    cands += [base / "news-reels" / "models" / VOSK_MODEL, base / "whiteboard-video-pipeline" / "models" / VOSK_MODEL]
+    for c in cands:
+        if (c / "am").exists() or (c / "conf").exists():
+            return c
+    target = base / "news-reels" / "models" / VOSK_MODEL
+    try:  # about 40 MB, once
+        target.parent.mkdir(parents=True, exist_ok=True)
+        z = target.parent / f"{VOSK_MODEL}.zip.partial"
+        with requests.get(VOSK_URL, stream=True, timeout=120) as r:
+            r.raise_for_status()
+            with open(z, "wb") as f:
+                for chunk in r.iter_content(1 << 20):
+                    f.write(chunk)
+        with zipfile.ZipFile(z) as zf:
+            zf.extractall(target.parent)
+        z.unlink(missing_ok=True)
+        return target if target.exists() else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def vosk_words(audio: Path, vocab: list[str], model_dir: Path) -> list[dict]:
+    import vosk
+    global _vosk_model
+    with _vosk_lock:
+        if _vosk_model is None:
+            vosk.SetLogLevel(-1)
+            _vosk_model = vosk.Model(str(model_dir))
+    pcm = subprocess.run(["ffmpeg", "-v", "error", "-i", str(audio), "-ar", "16000", "-ac", "1", "-f", "s16le", "-"],
+                         capture_output=True, check=True).stdout
+    known = [w for w in sorted(set(vocab)) if _vosk_model.vosk_model_find_word(w) >= 0]  # unknown words add log noise
+    rec = vosk.KaldiRecognizer(_vosk_model, 16000, json.dumps(known + ["[unk]"]))
+    rec.SetWords(True)
+    found = []
+    for i in range(0, len(pcm), 8000):
+        if rec.AcceptWaveform(pcm[i:i + 8000]):
+            found += json.loads(rec.Result()).get("result", [])
+    found += json.loads(rec.FinalResult()).get("result", [])
+    return [{"text": w["word"], "start": float(w["start"]), "end": float(w["end"])} for w in found
+            if w.get("word") and w["word"] != "[unk]"]
+
+
+def segment_word_times(script: dict, parts: list[Path], windows: list[tuple[float, float]]) -> tuple[list, str]:
+    """Word timings inside each segment: Vosk alignment against the script, else spread by length."""
+    tokens = script_tokens(script)
+    vocab = [w for t in tokens for w in re.findall(r"[a-z']+", t["text"].lower())] + NUMBER_WORDS
+    model = vosk_model_path()
+    method = "vosk" if model else "estimated"
+    out = []
+    for i, (p, (st, en)) in enumerate(zip(parts, windows)):
+        seg = [t for t in tokens if t["seg"] == i]
+        bounds = []
+        if model:
+            try:
+                bounds = vosk_words(p, vocab, model)
+            except Exception:  # noqa: BLE001
+                method = "vosk+estimated"
+        ws = align(seg, bounds, en - st) if bounds else _even(seg, en - st, lead=0.05)
+        for w in ws:
+            w["start"], w["end"] = round(w["start"] + st, 3), round(w["end"] + st, 3)
+        out += ws
+    return out, method
 
 
 # ------------------------------------------------------------------ alignment
@@ -139,18 +329,45 @@ def loudnorm(src: Path, dst: Path, lufs: float) -> None:
                     f"loudnorm=I={lufs}:TP=-1.5:LRA=11", "-ar", "48000", "-ac", "2", str(dst)], check=True)
 
 
-def measure(script: dict) -> float:
-    """Synthesize the narration to a temp file and return its length in seconds (for the script loop)."""
+def provider_order() -> list[str]:
+    s = load_settings()
+    order = [s.get("voice.provider", "edge")]
+    fb = s.get("voice.fallback", "edge")
+    if fb and fb not in order:
+        order.append(fb)
+    if "sapi" not in order:
+        order.append("sapi")
+    return order
+
+
+def _edge_cfg() -> tuple[str, str]:
+    s = load_settings()
+    return (s.get("voice.edge.voice") or "en-US-AndrewMultilingualNeural", s.get("voice.edge.rate") or "+0%")
+
+
+def measure(script: dict, cache_dir: Path | None = None) -> float:
+    """Spoken length of the narration in seconds, with the configured provider (for the script loop).
+    Sarvam segments are cached in `cache_dir`, so the voice stage reuses them instead of paying again."""
     import tempfile
     s = load_settings()
+    errors = []
     with tempfile.TemporaryDirectory() as td:
-        out = Path(td) / "probe.mp3"
-        if s.get("voice.provider", "edge") == "edge":
-            asyncio.run(_edge(spoken_text(script), s.get("voice.voice"), s.get("voice.rate", "+0%"), out))
-        else:
-            out = Path(td) / "probe.wav"
-            _sapi(spoken_text(script), out)
-        return ffprobe_duration(out)
+        for p in provider_order():
+            try:
+                if p == "sarvam":
+                    parts = sarvam_segments(script, cache_dir or Path(td))
+                    gap = float(sarvam_config()["gap_s"])
+                    return sum(ffprobe_duration(x) for x in parts) + gap * (len(parts) - 1)
+                if p == "edge":
+                    out = Path(td) / "probe.mp3"
+                    asyncio.run(_edge(spoken_text(script), *_edge_cfg(), out))
+                    return ffprobe_duration(out)
+                out = Path(td) / "probe.wav"
+                _sapi(spoken_text(script), out)
+                return ffprobe_duration(out)
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"{p}: {e}")
+    raise TTSError("; ".join(errors) or f"no voice provider ({s.get('voice.provider')})")
 
 
 # ------------------------------------------------------------------ stage
@@ -160,32 +377,57 @@ def make_voice(story: Story) -> dict:
     text = spoken_text(script)
     ad = story.p("audio")
     ad.mkdir(parents=True, exist_ok=True)
-    provider = s.get("voice.provider", "edge")
-    raw = ad / ("voice_raw.mp3" if provider == "edge" else "voice_raw.wav")
-    bounds = []
-    if provider == "edge":
+    tokens = script_tokens(script)
+    used, voice_id, errors = None, "", []
+    for p in provider_order():
         try:
-            bounds = asyncio.run(_edge(text, s.get("voice.voice"), s.get("voice.rate", "+0%"), raw))
+            if p == "sarvam":
+                parts = sarvam_segments(script, ad / "cache")
+                raw = ad / "voice_raw.wav"
+                windows = join_segments(parts, float(sarvam_config()["gap_s"]), raw)
+                timing = ("sarvam", parts, windows)
+                voice_id = f"{sarvam_config()['model']} / {sarvam_config()['speaker']}"
+            elif p == "edge":
+                raw = ad / "voice_raw.mp3"
+                bounds = asyncio.run(_edge(text, *_edge_cfg(), raw))
+                if not bounds:
+                    raise TTSError("edge returned no word timings")
+                timing = ("engine", bounds)
+                voice_id = _edge_cfg()[0]
+            else:
+                raw = ad / "voice_raw.wav"
+                _sapi(text, raw)
+                timing = ("estimated",)
+                voice_id = "windows-sapi"
+            used = p
+            break
         except Exception as e:  # noqa: BLE001
-            provider, raw = f"sapi (edge failed: {str(e)[:120]})", ad / "voice_raw.wav"
-    if not bounds:
-        _sapi(text, raw)
+            errors.append(f"{p}: {str(e)[:200]}")
+    if not used:
+        raise TTSError("; ".join(errors))
     final = ad / "voiceover.wav"
     loudnorm(raw, final, float(s.get("voice.loudness_lufs", -14)))
     dur = ffprobe_duration(final)
-    ws = align(script_tokens(script), bounds, dur) if bounds else _even(script_tokens(script), dur)
-    data = {"audio": "audio/voiceover.wav", "duration": round(dur, 3), "provider": provider,
-            "voice": s.get("voice.voice") if provider == "edge" else "sapi", "words": ws,
-            "matched_words": sum(1 for _ in bounds)}
+    if timing[0] == "sarvam":
+        ws, method = segment_word_times(script, timing[1], timing[2])
+    elif timing[0] == "engine":
+        ws, method = align(tokens, timing[1], dur), "engine"
+    else:
+        ws, method = _even(tokens, dur), "estimated"
+    data = {"audio": "audio/voiceover.wav", "duration": round(dur, 3), "provider": used, "voice": voice_id,
+            "timing": method, "fallback_from": errors, "words": ws}
     write_json(ad / "words.json", data)
-    return {"duration": round(dur, 2), "words": len(ws), "provider": provider}
+    res = {"duration": round(dur, 2), "words": len(ws), "provider": used, "voice": voice_id, "timing": method}
+    if errors:
+        res["fallback_from"] = errors
+    return res
 
 
-def _even(tokens: list[dict], duration: float) -> list[dict]:
-    """No engine timings (offline voice): spread words by character length."""
+def _even(tokens: list[dict], duration: float, lead: float = 0.15) -> list[dict]:
+    """No engine timings: spread words by character length."""
     total = sum(len(t["text"]) + 1 for t in tokens) or 1
-    t0, out = 0.15, []
-    span = max(duration - 0.3, 1)
+    t0, out = lead, []
+    span = max(duration - 2 * lead, 0.5)
     for t in tokens:
         d = span * (len(t["text"]) + 1) / total
         out.append({"text": t["text"], "seg": t["seg"], "start": round(t0, 3), "end": round(t0 + d, 3)})

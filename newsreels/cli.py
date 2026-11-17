@@ -7,6 +7,7 @@
   render <story folder> --engine both  render with Remotion AND ffmpeg to compare
   status [<run folder>]
   doctor                               check the tools this pipeline needs
+  voices [--speakers a,b] [--text ...] render Sarvam voice samples to pick a speaker
 Stages: research, media, script, voice, timeline, render, qc
 """
 from __future__ import annotations
@@ -83,6 +84,25 @@ def cmd_status(a):
     print((run_dir / "report.md").read_text(encoding="utf-8"))
 
 
+def cmd_voices(a):
+    """Render a short sample per Sarvam speaker so you can pick one by ear."""
+    from . import voice
+    out = Path(a.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    cfg = voice.sarvam_config()
+    key = voice._sarvam_key()
+    if not key:
+        raise SystemExit("SARVAM_API_KEY is not set: setx SARVAM_API_KEY \"<key>\"")
+    for sp in [x.strip() for x in a.speakers.split(",") if x.strip()]:
+        try:
+            wav = voice._sarvam_request(a.text, {**cfg, "speaker": sp, **({"model": a.model} if a.model else {})}, key)
+            p = out / f"{sp}.wav"
+            p.write_bytes(wav)
+            print(f"OK  {sp:<28} {voice.ffprobe_duration(p):5.1f}s  {p}")
+        except Exception as e:  # noqa: BLE001
+            print(f"ERR {sp:<28} {e}")
+
+
 def cmd_doctor(a):
     s = load_settings()
     ok = True
@@ -108,6 +128,14 @@ def cmd_doctor(a):
         line("python deps", True)
     except ImportError as e:
         line("python deps", False, str(e))
+    if s.get("voice.provider") == "sarvam":
+        from . import voice
+        line("SARVAM_API_KEY", bool(voice._sarvam_key()), "setx SARVAM_API_KEY \"<key>\" (value not shown)")
+        try:
+            import vosk  # noqa: F401
+            line("vosk (word timing)", voice.vosk_model_path() is not None, "pip install vosk")
+        except ImportError:
+            line("vosk (word timing)", False, "pip install vosk")
     sys.exit(0 if ok else 1)
 
 
@@ -152,6 +180,14 @@ def main(argv=None):
     p.add_argument("run", nargs="?")
     p.set_defaults(fn=cmd_status)
     sp.add_parser("doctor").set_defaults(fn=cmd_doctor)
+    p = sp.add_parser("voices", help="render Sarvam voice samples to compare speakers")
+    p.add_argument("--speakers", default="shubh_en_narration,simran_en_narration,ritu_en_reels,sarang_en_narration,"
+                                         "girish_en_documentary,varun_en_ads")
+    p.add_argument("--model")
+    p.add_argument("--text", default="India's retail inflation just crossed six percent. Here's what that means "
+                                     "for your home loan, and what the RBI could do next.")
+    p.add_argument("--out", default="runs/_voices")
+    p.set_defaults(fn=cmd_voices)
     a = ap.parse_args(argv)
     a.fn(a)
 

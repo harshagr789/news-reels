@@ -3,7 +3,7 @@ name = "newsreels"
 version = "0.1.0"
 description = "Area -> researched stories -> media -> script -> voice -> animated news reels"
 requires-python = ">=3.10"
-dependencies = ["PyYAML>=6.0", "requests>=2.31", "edge-tts>=7.0"]
+dependencies = ["PyYAML>=6.0", "requests>=2.31", "edge-tts>=7.0", "vosk>=0.3.45"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]

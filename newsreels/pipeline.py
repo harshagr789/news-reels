@@ -212,7 +212,7 @@ def do_script(story: Story, log: Logger) -> dict:
         errs, warns, sc = check_script(story, ids)
         if not errs:
             # the gate passed; now check the real spoken length
-            dur = voice.measure(sc)
+            dur = voice.measure(sc, story.p("audio", "cache"))
             n = sum(len(g["text"].split()) for g in sc["segments"])
             wps = n / max(dur, 1)
             if dur > hi_s:
