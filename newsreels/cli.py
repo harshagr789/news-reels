@@ -84,6 +84,17 @@ def cmd_status(a):
     print((run_dir / "report.md").read_text(encoding="utf-8"))
 
 
+def cmd_export(a):
+    from .pipeline import export_story
+    from .state import Story as _S
+    for r in a.runs:
+        run_dir = _run_dir(r)
+        for d in sorted((run_dir / "stories").iterdir()):
+            st = _S(d)
+            if st.status == "done":
+                print(export_story(st))
+
+
 def cmd_voices(a):
     """Render a short sample per Sarvam speaker so you can pick one by ear."""
     from . import voice
@@ -180,6 +191,9 @@ def main(argv=None):
     p.add_argument("run", nargs="?")
     p.set_defaults(fn=cmd_status)
     sp.add_parser("doctor").set_defaults(fn=cmd_doctor)
+    p = sp.add_parser("export", help="copy finished reels to exports/<theme>/<date>_<story>/")
+    p.add_argument("runs", nargs="+")
+    p.set_defaults(fn=cmd_export)
     p = sp.add_parser("voices", help="render Sarvam voice samples to compare speakers")
     p.add_argument("--speakers", default="shubh_en_narration,simran_en_narration,ritu_en_reels,sarang_en_narration,"
                                          "girish_en_documentary,varun_en_ads")

@@ -71,6 +71,10 @@ runs/2026-11-17_1945_india-technology/
     logs/       research.log  media.log  script.log  review.log  render-remotion.log
 ```
 
+Every reel that passes QC is also copied, ready to post, to
+`exports/<theme>/<date>_<story>/` (`reel.mp4`, `cover.jpg`, `caption.txt`, `credits.txt`, `captions.srt`,
+`qc.json`). Re-export a run with `python -m newsreels export runs/<run>`.
+
 ## Setup (Windows, once)
 
 ```powershell
@@ -152,16 +156,20 @@ Engines:
   (`small.en`, CPU, ~1.6 s per segment; much better than Vosk on Indian English and acronyms), with the
   offline Vosk model as fallback. Whisper's transcript is also compared with the script: words it did not
   hear are listed as "possibly mispronounced" in QC.
-  **Pronunciations:** `config/pronunciations.yaml` respells words for the voice engine only (ICRA -> Ikra,
-  FIIs -> F I Is ...); captions keep the script's spelling. Add entries when QC flags a word.
+  **Pronunciations:** before the voice engine sees the text, `speakable()` rewrites codes it misreads
+  (scores like 3-1 -> "three-one", dashes -> commas), then `config/pronunciations.yaml` respells words
+  (ICRA -> Ikra, Axar -> Uk-shar ...); captions keep the script's spelling. **Name fixer:** when Whisper
+  mishears a capitalised name, the voice stage tries a few respellings (Ak-shar, Akshar ...), keeps the one
+  heard best, re-voices once and saves it to `config/pronunciations.learned.yaml` (manual entries win;
+  only names the voice gets wrong on their own are changed; turn off with `voice.auto_fix_names: false`).
   Audio generated with consumed credits, including the free ₹100, comes with Sarvam's commercial
   production licence.
   Set the key once (never commit it): `setx SARVAM_API_KEY "<key>"`.
   **Voice per theme:** the scout labels each story `ai`, `finance`, `tech`, `sports`, `politics` or
   `other` (keywords decide if the label is missing), and `voice.sarvam.themes` maps the theme to a
-  speaker and pace: Shubh (narration) at 1.2 for AI, finance and tech; Sarang (narration) at 1.15 for
-  sports (the clearest of 10 voices tested on sports lines with player names: 3% word error vs 15% for
-  the "sports energetic" persona); Anand (news) at 1.0 for politics.
+  speaker and pace (temperature 0.35 for steadier reads): Shubh (narration) at 1.3 for AI, finance and
+  tech; Sunny (social) at 1.15 for sports (fewest misheard words, 5%, of 6 voices tested on news lines with
+  names and scores); Anand (news) at 1.1 for politics.
   Audition voices: `python -m newsreels voices` writes samples to `runs/_voices/`; v4-flash persona ids
   look like `shubh_en_narration`, `simran_en_narration`, `ritu_en_reels`.
 - **edge**: Microsoft Edge neural voices through `edge-tts` (free, online), with engine word timings.

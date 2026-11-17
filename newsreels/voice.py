@@ -295,6 +295,7 @@ _pron_cache: tuple[str, list] | None = None
 
 
 def _respellings() -> list[tuple[re.Pattern, str]]:
+    """Respellings from config/pronunciations.yaml plus automatically learned ones (manual entries win)."""
     global _pron_cache
     import yaml
 
@@ -303,18 +304,127 @@ def _respellings() -> list[tuple[re.Pattern, str]]:
     if not p:
         return []
     path = Path(p) if Path(p).is_absolute() else ROOT / p
-    key = f"{path}|{path.stat().st_mtime if path.exists() else 0}"
+    learned = path.with_name(path.stem + ".learned.yaml")
+    key = "|".join(f"{x}:{x.stat().st_mtime if x.exists() else 0}" for x in (path, learned))
     if _pron_cache and _pron_cache[0] == key:
         return _pron_cache[1]
-    table = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.exists() else {}
+    table = {}
+    for f in (learned, path):
+        if f.exists():
+            table.update(yaml.safe_load(f.read_text(encoding="utf-8")) or {})
     rules = [(re.compile(rf"(?<![\w-]){re.escape(str(k))}(?=(?:['\u2019]s)?\b)"), str(v))
              for k, v in sorted(table.items(), key=lambda kv: -len(str(kv[0])))]
     _pron_cache = (key, rules)
     return rules
 
 
+_DIGRAPHS = ("sh", "ch", "th", "ph", "kh", "gh", "bh", "dh")
+
+
+def _hyphenate(word: str) -> str:
+    """Split before a consonant that starts a new syllable: Arshdeep -> Arsh-deep, Kishan -> Ki-shan."""
+    low, out, i = word.lower(), [], 0
+    while i < len(word):
+        two = low[i:i + 2]
+        unit = word[i:i + 2] if two in _DIGRAPHS else word[i]
+        nxt = low[i + len(unit):i + len(unit) + 1]
+        if out and unit[0].lower() not in "aeiouy" and nxt and nxt in "aeiouy" and len("".join(out)) > 1:
+            out.append("-")
+        out.append(unit)
+        i += len(unit)
+    return "".join(out)
+
+
+def name_variants(word: str) -> list[str]:
+    v = [word, _hyphenate(word)]
+    low = word.lower()
+    if "x" in low:  # Indian names: Axar = Akshar
+        v += [re.sub("x", "ksh", word, flags=re.I), _hyphenate(re.sub("x", "ksh", word, flags=re.I))]
+    if re.search(r"[aeiou]{2}", low) is None and len(word) > 4:
+        v.append(re.sub(r"([aeiou])", r"\1\1", word, count=1, flags=re.I))  # stretch the first vowel
+    seen, out = set(), []
+    for x in v:
+        if x.lower() not in seen:
+            seen.add(x.lower())
+            out.append(x)
+    return out
+
+
+def fix_names(names: list[str], theme: str | None) -> dict[str, str]:
+    """Try respellings for names the recogniser misheard; keep the one heard closest to the real name and save
+    it to pronunciations.learned.yaml (so every later reel says it right)."""
+    import yaml
+
+    from .config import ROOT
+    key = _sarvam_key()
+    if not key or not names:
+        return {}
+    cfg = sarvam_config(theme)
+    learned_p = ROOT / "config" / "pronunciations.learned.yaml"
+    learned = (yaml.safe_load(learned_p.read_text(encoding="utf-8")) or {}) if learned_p.exists() else {}
+    found = {}
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        for name in dict.fromkeys(names):
+            if name in learned:
+                continue
+            scored = []
+            for cand in name_variants(name):
+                p = Path(td) / f"{abs(hash(cand))}.wav"
+                try:
+                    p.write_bytes(_sarvam_request(f"Next, {cand} spoke today.", cfg, key))
+                    heard = [norm(w["text"]) for w in whisper_words(p)]
+                except Exception:  # noqa: BLE001
+                    continue
+                mid = "".join(heard[1:-2]) if len(heard) > 3 else "".join(heard)
+                scored.append((difflib.SequenceMatcher(None, norm(name), mid).ratio(), cand))
+            if not scored:
+                continue
+            base = next((s for s, c in scored if c == name), 0)
+            best_s, best = max(scored)
+            # only respell names the voice gets wrong on their own (common words like "Sports" stay untouched)
+            if best != name and base < 0.7 and best_s >= base + 0.15 and best_s >= 0.6:
+                found[name] = best
+    if found:
+        learned.update(found)
+        learned_p.write_text("# learned automatically by the voice stage (name -> respelling for the voice engine)\n"
+                             + yaml.safe_dump(learned, allow_unicode=True, sort_keys=True), encoding="utf-8")
+    return found
+
+
+_SMALL = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+          "seventeen eighteen nineteen").split()
+_TENS_W = "_ _ twenty thirty forty fifty sixty seventy eighty ninety".split()
+
+
+def _num_words(n: int) -> str:
+    if n < 20:
+        return _SMALL[n]
+    if n < 100:
+        return _TENS_W[n // 10] + ("" if n % 10 == 0 else "-" + _SMALL[n % 10])
+    return str(n)
+
+
+def speakable(text: str) -> str:
+    """Rewrite things voices read awkwardly into how a newsreader says them (TTS input only)."""
+    def code(m):  # GPT-5.5 -> GPT five point five; GPT-4 -> GPT four
+        whole, frac = int(m.group(2)), m.group(3)
+        spoken = _num_words(whole) + (" point " + " ".join(_SMALL[int(c)] for c in frac) if frac else "")
+        return f"{m.group(1)} {spoken}"
+    text = re.sub(r"\b([A-Za-z]{2,})-(\d{1,2})(?:\.(\d{1,2}))?\b(?!\s*%)", code, text)
+    text = re.sub(r"\bU-?(1[0-9]|2[0-3])s?\b", r"Under-\1", text)                    # U19 -> Under-19
+    text = re.sub(r"\b((?:19|20)\d{2})\s*[-\u2013]\s*((?:19|20)?\d{2})\b", r"\1 to \2", text)  # 2029-31
+    text = re.sub(r"(?<![\d.,])\b(\d{1,2})[-\u2013](\d{1,2})\b(?![\d,%]|\.\d)",          # 3-1 -> three-one
+                  lambda m: f"{_num_words(int(m.group(1)))}-{_num_words(int(m.group(2)))}", text)
+    text = re.sub(r"\bvs\.?(?=\s)", "versus", text, flags=re.I)
+    text = text.replace(" & ", " and ")
+    text = re.sub(r"\s*[\u2014\u2013]\s*", ", ", text)
+    return text
+
+
 def tts_text(text: str) -> str:
-    """Text actually sent to the voice engine: respell words it mispronounces (captions keep the script)."""
+    """Text actually sent to the voice engine: speakable forms and respellings (captions keep the script)."""
+    text = speakable(text)
     for rx, rep in _respellings():
         text = rx.sub(rep, text)
     return text
@@ -499,21 +609,32 @@ def make_voice(story: Story) -> dict:
     final = ad / "voiceover.wav"
     loudnorm(raw, final, float(s.get("voice.loudness_lufs", -14)))
     dur = ffprobe_duration(final)
-    heard, flags = [], []
+    heard, flags, learned = [], [], {}
     if timing[0] == "sarvam":
         ws, method, heard, flags = segment_word_times(script, timing[1], timing[2])
+        names = [f for f in flags if f[:1].isupper() and len(f) >= 3 and f.isalpha()]
+        if names and s.get("voice.auto_fix_names", True):
+            learned = fix_names(names, theme)
+            if learned:  # re-voice with the learned respellings (only changed segments cost credits)
+                parts = sarvam_segments(script, ad / "cache", theme)
+                windows = join_segments(parts, float(sarvam_config(theme)["gap_s"]), raw)
+                loudnorm(raw, final, float(s.get("voice.loudness_lufs", -14)))
+                dur = ffprobe_duration(final)
+                ws, method, heard, flags = segment_word_times(script, parts, windows)
     elif timing[0] == "engine":
         ws, method = align(tokens, timing[1], dur), "engine"
     else:
         ws, method = _even(tokens, dur), "estimated"
     data = {"audio": "audio/voiceover.wav", "duration": round(dur, 3), "provider": used, "voice": voice_id,
             "theme": theme, "timing": method, "fallback_from": errors, "heard": heard,
-            "possibly_mispronounced": flags, "words": ws}
+            "possibly_mispronounced": flags, "learned_respellings": learned, "words": ws}
     write_json(ad / "words.json", data)
     res = {"duration": round(dur, 2), "words": len(ws), "provider": used, "theme": theme, "voice": voice_id,
            "timing": method}
     if flags:
         res["possibly_mispronounced"] = flags
+    if learned:
+        res["learned_respellings"] = learned
     if errors:
         res["fallback_from"] = errors
     return res

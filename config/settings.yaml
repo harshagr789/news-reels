@@ -3,6 +3,7 @@
 
 paths:
   runs: runs
+  exports: exports                             # finished reels: exports/<theme>/<date>_<story>/
   news_pipeline: C:\Repos\news-pipeline        # article extractor + feed discovery (imported as a library)
   news_media_agent: C:\Repos\news-media-agent  # photo/video agent (driven through its tools.py)
   media_python: python                         # interpreter that has news-media-agent's requirements
@@ -65,14 +66,14 @@ voice:
     language: en-IN
     pace: 1.2                       # 0.5-2.0; measured: shubh ~140 wpm at 1.0, ~165 wpm at 1.2
     sample_rate: 24000
-    temperature: 0.6                # lower = steadier, higher = more expressive
-    gap_s: 0.15                     # pause between script segments (each segment is one request)
+    temperature: 0.35               # lower = steadier, clearer delivery; higher = more expressive
+    gap_s: 0.12                     # pause between script segments (each segment is one request)
     themes:                         # story theme (set by the scout) -> voice; unlisted themes use the default
-      ai:       {speaker: shubh_en_narration, pace: 1.2}           # ~165 wpm: clear explainer tempo
-      finance:  {speaker: shubh_en_narration, pace: 1.2}
-      tech:     {speaker: shubh_en_narration, pace: 1.2}
-      sports:   {speaker: sarang_en_narration, pace: 1.15, temperature: 0.45}  # clearest in a 10-voice test (3% WER); ~160 wpm
-      politics: {speaker: anand_hi_news, pace: 1.0}               # ~175 wpm: already brisk at 1.0
+      ai:       {speaker: shubh_en_narration, pace: 1.3}           # ~170 wpm
+      finance:  {speaker: shubh_en_narration, pace: 1.3}
+      tech:     {speaker: shubh_en_narration, pace: 1.3}
+      sports:   {speaker: sunny_en_social, pace: 1.15}             # clearest in both voice tests; ~175 wpm
+      politics: {speaker: anand_hi_news, pace: 1.1}
   edge:
     voice: en-US-AndrewMultilingualNeural
     rate: "+8%"

@@ -9,3 +9,5 @@ assets/music/**/*.wav
 remotion/node_modules/
 remotion/out/
 *.egg-info/
+exports/
+config/pronunciations.learned.yaml

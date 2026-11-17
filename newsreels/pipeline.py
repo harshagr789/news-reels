@@ -296,6 +296,32 @@ def process_story(story: Story, log: Logger, sems: dict, start: str = "research"
     story.set_status("done")
     if "qc" in stages and not only:
         _maybe_revise(story, log, sems, engine, review)
+    if "qc" in stages:
+        dest = export_story(story)
+        if dest:
+            log(f"exported -> {dest}", story.name)
+
+
+def export_story(story: Story) -> Path | None:
+    """Copy a finished reel to exports/<theme>/<date>_<story>/ (reel, cover, caption, credits, srt, qc)."""
+    import shutil as _sh
+    s = load_settings()
+    reel = story.p("render", "reel.mp4")
+    if not reel.exists():
+        return None
+    run = read_json(story.run_dir / "run.json", {}) or {}
+    date = str(run.get("created", ""))[:10] or datetime.now().strftime("%Y-%m-%d")
+    dest = s.path("exports") / story_theme(story.spec) / f"{date}_{story.name.split('_', 1)[-1]}"
+    dest.mkdir(parents=True, exist_ok=True)
+    for src, name in ((reel, "reel.mp4"), (story.p("render", "cover.jpg"), "cover.jpg"),
+                      (story.p("render", "credits.txt"), "credits.txt"), (story.p("render", "captions.srt"), "captions.srt"),
+                      (story.p("render", "reel.qc.json"), "qc.json")):
+        if src.exists():
+            _sh.copy2(src, dest / name)
+    sc = read_json(story.p("script.json"), {}) or {}
+    (dest / "caption.txt").write_text((sc.get("caption", "") + "\n\n" + " ".join(sc.get("hashtags", []))).strip(),
+                                      encoding="utf-8")
+    return dest
 
 
 def _maybe_revise(story: Story, log: Logger, sems: dict, engine: str | None, review: bool) -> None:
