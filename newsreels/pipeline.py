@@ -130,7 +130,9 @@ def run_stage(story: Story, name: str, fn, inputs: list[Path], outputs: list[Pat
               force: bool = False, extra: str = ""):
     fp = fingerprint(*inputs, extra=name + extra)
     st = story.stage(name)
-    if not force and st.get("status") == "done" and st.get("fp") == fp and all(Path(o).exists() for o in outputs):
+    degraded = bool((st.get("result") or {}).get("fallback_from"))  # e.g. voiced by the fallback provider
+    if (not force and not degraded and st.get("status") == "done" and st.get("fp") == fp
+            and all(Path(o).exists() for o in outputs)):
         log(f"{name}: up to date", story.name)
         return st.get("result")
     log(f"{name}: start", story.name)

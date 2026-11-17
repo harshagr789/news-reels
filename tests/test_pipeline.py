@@ -30,6 +30,19 @@ def test_workers_make_one_reel_each_and_use_reserves_only_on_failure(tmp_path, m
     assert stories[3].status == "reserve"
 
 
+def test_fallback_results_are_redone_on_next_run(tmp_path):
+    d = tmp_path / "run" / "stories" / "01_s"
+    write_json(d / "story.json", {"title": "s"})
+    st = Story(d)
+    runs = []
+    fn = lambda: runs.append(1) or {"provider": "edge", "fallback_from": ["sarvam: no key"]}  # noqa: E731
+    pipeline.run_stage(st, "voice", fn, [d / "story.json"], [], pipeline.Logger(tmp_path))
+    pipeline.run_stage(st, "voice", lambda: runs.append(2) or {"provider": "sarvam"}, [d / "story.json"], [],
+                       pipeline.Logger(tmp_path))
+    pipeline.run_stage(st, "voice", lambda: runs.append(3), [d / "story.json"], [], pipeline.Logger(tmp_path))
+    assert runs == [1, 2]  # the fallback result was redone; the good one is kept
+
+
 def test_failed_review_sends_notes_back_once(tmp_path, monkeypatch):
     d = tmp_path / "run" / "stories" / "01_s"
     write_json(d / "story.json", {"title": "s"})
