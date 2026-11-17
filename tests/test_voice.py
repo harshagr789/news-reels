@@ -80,3 +80,24 @@ def test_missing_key_falls_back(tmp_path, monkeypatch):
     with pytest.raises(voice.TTSError, match="SARVAM_API_KEY is not set"):
         voice.sarvam_segments(SCRIPT, tmp_path)
     assert voice.provider_order()[:2] == ["sarvam", "edge"]
+
+
+def test_theme_picks_voice_and_pace(tmp_path, sarvam):
+    from newsreels.themes import classify, story_theme
+    assert classify("Sensex, Nifty rally to 9-month highs on FII inflows") == "finance"
+    assert classify("Kohli century as India win the T20 series") == "sports"
+    assert classify("Lok Sabha passes bill amid opposition protest") == "politics"
+    assert classify("OpenAI releases new GPT model") == "ai"
+    assert story_theme({"title": "Rain in Delhi", "theme": "sports"}) == "sports"
+    assert story_theme({"title": "Rain in Delhi", "theme": "weather"}) == "other"
+
+    d = tmp_path / "run" / "stories" / "01_x"
+    write_json(d / "story.json", {"title": "India clinch T20 series", "theme": "sports"})
+    write_json(d / "script.json", SCRIPT)
+    res = voice.make_voice(Story(d))
+    sports = voice.sarvam_config("sports")
+    assert res["theme"] == "sports" and sports["speaker"] in res["voice"]
+    assert {c["speaker"] for c in sarvam} == {sports["speaker"]}
+    assert {c["pace"] for c in sarvam} == {sports["pace"]}
+    assert voice.sarvam_config("politics")["speaker"] != sports["speaker"]
+    assert voice.sarvam_config("other")["speaker"] == voice.sarvam_config()["speaker"]

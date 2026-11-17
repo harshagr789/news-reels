@@ -16,6 +16,7 @@ from . import articles, media, qc, render, search, timeline, voice
 from .agent import run_agent, skill_text
 from .config import ROOT, load_settings
 from .state import Story
+from .themes import story_theme
 from .util import fingerprint, now_iso, read_json, slug, write_json
 from .validate import check_dossier, check_script, check_stories
 
@@ -111,7 +112,9 @@ def scout(run_dir: Path, log: Logger, force: bool = False) -> list[Story]:
     for i, sp in enumerate(data["stories"], 1):
         d = run_dir / "stories" / f"{i:02d}_{slug(sp['title'], 40)}"
         d.mkdir(parents=True, exist_ok=True)
-        write_json(d / "story.json", {**sp, "rank": i, "area": run["area"], "since": run["since"]})
+        spec = {**sp, "rank": i, "area": run["area"], "since": run["since"]}
+        spec["theme"] = story_theme(spec)  # the scout's label, or keywords when it is missing
+        write_json(d / "story.json", spec)
         st = Story(d)
         if not (d / "state.json").exists():
             st.set_status("queued" if i <= need else "reserve")
@@ -214,7 +217,7 @@ def do_script(story: Story, log: Logger) -> dict:
         errs, warns, sc = check_script(story, ids)
         if not errs:
             # the gate passed; now check the real spoken length
-            dur = voice.measure(sc, story.p("audio", "cache"))
+            dur = voice.measure(sc, story.p("audio", "cache"), story_theme(story.spec))
             n = sum(len(g["text"].split()) for g in sc["segments"])
             wps = n / max(dur, 1)
             if dur > hi_s:
@@ -266,7 +269,7 @@ def process_story(story: Story, log: Logger, sems: dict, start: str = "research"
                                                    story.p("render", "review_feedback.txt")],
                    [story.p("script.json")], ""),
         "voice": (lambda: voice.make_voice(story), [story.p("script.json")], [story.p("audio", "words.json")],
-                  str(s.get("voice"))),
+                  str(s.get("voice")) + story_theme(story.spec)),
         "timeline": (lambda: timeline.build_timeline(story) and {"segments": len(read_json(
             story.p("timeline.json"))["segments"])}, [story.p("script.json"), story.p("audio", "words.json"),
                                                       story.p("media_index.json")], [story.p("timeline.json")],
@@ -368,6 +371,7 @@ def write_report(run_dir: Path) -> Path:
         rr = stages.get("render", {}).get("result") or {}
         q = stages.get("qc", {}).get("result") or {}
         lines += [f"## {st.spec.get('rank')}. {st.spec.get('title')}  —  {state.get('status')}",
+                  f"- theme: {story_theme(st.spec)}; voice: {(stages.get('voice', {}).get('result') or {}).get('voice', '-')}",
                   "- stages: " + ", ".join(f"{k}={v.get('status')}" for k, v in stages.items())]
         if state.get("reason"):
             lines.append(f"- reason: {state['reason']}")

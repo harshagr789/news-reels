@@ -125,9 +125,13 @@ and the **news-pipeline feeds**. Choose engines in `search.engines`.
   whiteboard-video-pipeline or downloaded once). Audio generated with consumed credits, including the
   free ₹100, comes with Sarvam's commercial production licence.
   Set the key once (never commit it): `setx SARVAM_API_KEY "<key>"`.
-  Pick a speaker by ear: `python -m newsreels voices` writes samples to `runs/_voices/`; then set
-  `voice.sarvam.speaker` (v4-flash persona ids such as `shubh_en_narration`, `simran_en_narration`,
-  `ritu_en_reels`).
+  **Voice per theme:** the scout labels each story `ai`, `finance`, `tech`, `sports`, `politics` or
+  `other` (keywords decide if the label is missing), and `voice.sarvam.themes` maps the theme to a
+  speaker and pace: Shubh (narration) at 1.2 for AI, finance and tech; Ashwin (sports, energetic) at 1.25
+  for sports; Anand (news) at 1.0 for politics. Paces were picked by measuring words per minute
+  (~165 wpm for explainers, ~180 for sports).
+  Audition voices: `python -m newsreels voices` writes samples to `runs/_voices/`; v4-flash persona ids
+  look like `shubh_en_narration`, `simran_en_narration`, `ritu_en_reels`.
 - **edge**: Microsoft Edge neural voices through `edge-tts` (free, online), with engine word timings.
 - **sapi**: offline Windows voice with estimated timings (last resort).
 

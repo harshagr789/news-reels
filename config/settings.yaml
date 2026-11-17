@@ -55,12 +55,18 @@ voice:
   loudness_lufs: -14
   sarvam:             # https://docs.sarvam.ai/api-reference/text-to-speech/convert
     model: bulbul:v4-flash          # Rs 1 per 1,000 chars; bulbul:v3 = Rs 3 (speakers: shubh, ritu, ...)
-    speaker: shubh_en_narration     # v4-flash persona ids: <name>_<lang>_<style>, e.g. simran_en_narration, ritu_en_reels
+    speaker: shubh_en_narration     # default voice (themes below override it)
     language: en-IN
-    pace: 1.05                      # 0.5-2.0
+    pace: 1.2                       # 0.5-2.0; measured: shubh ~140 wpm at 1.0, ~165 wpm at 1.2
     sample_rate: 24000
     temperature: 0.6                # lower = steadier, higher = more expressive
     gap_s: 0.15                     # pause between script segments (each segment is one request)
+    themes:                         # story theme (set by the scout) -> voice; unlisted themes use the default
+      ai:       {speaker: shubh_en_narration, pace: 1.2}           # ~165 wpm: clear explainer tempo
+      finance:  {speaker: shubh_en_narration, pace: 1.2}
+      tech:     {speaker: shubh_en_narration, pace: 1.2}
+      sports:   {speaker: ashwin_en_sports_energetic, pace: 1.25} # ~180-185 wpm: fast, energetic
+      politics: {speaker: anand_hi_news, pace: 1.0}               # ~175 wpm: already brisk at 1.0
   edge:
     voice: en-US-AndrewMultilingualNeural
     rate: "+8%"

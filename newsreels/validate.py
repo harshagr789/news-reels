@@ -10,6 +10,7 @@ from .articles import article_files, load_article, art_status, story_texts
 from .config import load_settings
 from .search import norm_url, seen_urls
 from .state import Story
+from .themes import THEMES
 from .util import all_numbers, outlet_key, read_json, words, write_json
 
 ROLES = {"official", "primary", "wire", "outlet"}
@@ -43,6 +44,8 @@ def check_stories(run_dir: Path, need: int) -> tuple[list[str], list[str], dict 
             errs.append(f"{tag}: needs seed_urls from at least 2 different outlets")
         if not re.search(r"\w{3,}", str(s.get("query", ""))):
             errs.append(f"{tag}: query needs at least one word of 3+ letters")
+        if s.get("theme") and str(s["theme"]).lower() not in THEMES:
+            errs.append(f"{tag}: theme must be one of {list(THEMES)}")
     if len(data["stories"]) < need:
         errs.append(f"need at least {need} stories, got {len(data['stories'])}")
     return errs, warns, data

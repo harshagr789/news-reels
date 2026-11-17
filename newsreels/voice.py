@@ -74,10 +74,15 @@ def _sapi(text: str, out_wav: Path) -> None:
 
 
 # ------------------------------------------------------------------ Sarvam (Bulbul)
-def sarvam_config() -> dict:
+def sarvam_config(theme: str | None = None) -> dict:
+    """Base voice settings, overridden by voice.sarvam.themes[<theme>] (speaker, pace, temperature...)."""
     cfg = {"model": "bulbul:v4-flash", "speaker": "shubh_en_narration", "language": "en-IN", "pace": 1.0,
            "sample_rate": 24000, "temperature": 0.6, "gap_s": 0.15}
-    cfg.update(load_settings().get("voice.sarvam", {}) or {})
+    raw = dict(load_settings().get("voice.sarvam", {}) or {})
+    themes = raw.pop("themes", {}) or {}
+    cfg.update(raw)
+    if theme and isinstance(themes.get(theme), dict):
+        cfg.update(themes[theme])
     return cfg
 
 
@@ -126,13 +131,13 @@ def _sarvam_key() -> str:
     return key
 
 
-def sarvam_segments(script: dict, cache_dir: Path) -> list[Path]:
+def sarvam_segments(script: dict, cache_dir: Path, theme: str | None = None) -> list[Path]:
     """One WAV per script segment. Cached by (voice settings, text), so the script's length check and the
     voice stage pay for each segment once."""
     key = _sarvam_key()
     if not key:
         raise TTSError("SARVAM_API_KEY is not set (run: setx SARVAM_API_KEY \"<key>\")")
-    cfg = sarvam_config()
+    cfg = sarvam_config(theme)
     cache_dir.mkdir(parents=True, exist_ok=True)
     out = []
     for g in script["segments"]:
@@ -345,7 +350,7 @@ def _edge_cfg() -> tuple[str, str]:
     return (s.get("voice.edge.voice") or "en-US-AndrewMultilingualNeural", s.get("voice.edge.rate") or "+0%")
 
 
-def measure(script: dict, cache_dir: Path | None = None) -> float:
+def measure(script: dict, cache_dir: Path | None = None, theme: str | None = None) -> float:
     """Spoken length of the narration in seconds, with the configured provider (for the script loop).
     Sarvam segments are cached in `cache_dir`, so the voice stage reuses them instead of paying again."""
     import tempfile
@@ -355,8 +360,8 @@ def measure(script: dict, cache_dir: Path | None = None) -> float:
         for p in provider_order():
             try:
                 if p == "sarvam":
-                    parts = sarvam_segments(script, cache_dir or Path(td))
-                    gap = float(sarvam_config()["gap_s"])
+                    parts = sarvam_segments(script, cache_dir or Path(td), theme)
+                    gap = float(sarvam_config(theme)["gap_s"])
                     return sum(ffprobe_duration(x) for x in parts) + gap * (len(parts) - 1)
                 if p == "edge":
                     out = Path(td) / "probe.mp3"
@@ -372,21 +377,24 @@ def measure(script: dict, cache_dir: Path | None = None) -> float:
 
 # ------------------------------------------------------------------ stage
 def make_voice(story: Story) -> dict:
+    from .themes import story_theme
     s = load_settings()
     script = read_json(story.p("script.json"))
     text = spoken_text(script)
     ad = story.p("audio")
     ad.mkdir(parents=True, exist_ok=True)
     tokens = script_tokens(script)
+    theme = story_theme(story.spec)
     used, voice_id, errors = None, "", []
     for p in provider_order():
         try:
             if p == "sarvam":
-                parts = sarvam_segments(script, ad / "cache")
+                cfg = sarvam_config(theme)
+                parts = sarvam_segments(script, ad / "cache", theme)
                 raw = ad / "voice_raw.wav"
-                windows = join_segments(parts, float(sarvam_config()["gap_s"]), raw)
+                windows = join_segments(parts, float(cfg["gap_s"]), raw)
                 timing = ("sarvam", parts, windows)
-                voice_id = f"{sarvam_config()['model']} / {sarvam_config()['speaker']}"
+                voice_id = f"{cfg['model']} / {cfg['speaker']} @ pace {cfg['pace']}"
             elif p == "edge":
                 raw = ad / "voice_raw.mp3"
                 bounds = asyncio.run(_edge(text, *_edge_cfg(), raw))
@@ -415,9 +423,10 @@ def make_voice(story: Story) -> dict:
     else:
         ws, method = _even(tokens, dur), "estimated"
     data = {"audio": "audio/voiceover.wav", "duration": round(dur, 3), "provider": used, "voice": voice_id,
-            "timing": method, "fallback_from": errors, "words": ws}
+            "theme": theme, "timing": method, "fallback_from": errors, "words": ws}
     write_json(ad / "words.json", data)
-    res = {"duration": round(dur, 2), "words": len(ws), "provider": used, "voice": voice_id, "timing": method}
+    res = {"duration": round(dur, 2), "words": len(ws), "provider": used, "theme": theme, "voice": voice_id,
+           "timing": method}
     if errors:
         res["fallback_from"] = errors
     return res
