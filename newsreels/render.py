@@ -111,13 +111,21 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     ev = []
     total, nar = tl["duration"], tl.get("narrationEnd", tl["duration"])
-    ev.append(f"Dialogue: 5,{_ass_time(0)},{_ass_time(nar)},Brand,,0,0,0,,{_esc(b.get('name', '').upper())}")
+    plain = tl.get("style", "plain") != "bold"
+    if plain:  # calm sentence-case text: Segoe UI, no per-word colour, phrase captions in a soft box
+        head = head.replace("Style: Head,Impact,104", "Style: Head,Segoe UI Black,74").replace(
+            "Style: Cap,Arial Black,72,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,1,0,0,0,100,100,0,0,1,6,3",
+            "Style: Cap,Segoe UI Semibold,54,&H00FFFFFF,&H00FFFFFF,&H80000000,&H80000000,1,0,0,0,100,100,0,0,3,10,0")
+    ev.append(f"Dialogue: 5,{_ass_time(0)},{_ass_time(nar)},Brand,,0,0,0,,{_esc(b.get('name', '') if plain else b.get('name', '').upper())}")
     if tl.get("kicker"):
-        ev.append(f"Dialogue: 5,{_ass_time(0)},{_ass_time(nar)},Kick,,0,0,0,,{_esc(tl['kicker'])}")
+        ev.append(f"Dialogue: 5,{_ass_time(0)},{_ass_time(nar)},Kick,,0,0,0,,{_esc(tl.get('kickerLabel') if plain else tl['kicker'])}")
     for g in tl["segments"]:
-        words = [_esc(w) for w in g["onscreen"].upper().split()]
-        if words:
-            words[-1] = "{\\c" + acc + "}" + words[-1] + "{\\c&H00FFFFFF&}"
+        if plain:
+            words = [_esc(w) for w in (g.get("onscreenPlain") or g["onscreen"]).split()]
+        else:
+            words = [_esc(w) for w in g["onscreen"].upper().split()]
+            if words:
+                words[-1] = "{\\c" + acc + "}" + words[-1] + "{\\c&H00FFFFFF&}"
         top = 300 if g["role"] == "hook" else 240
         txt = ("{\\fs118}" if g["role"] == "hook" else "{\\fad(150,0)}") + " ".join(words)
         end = min(g["end"], nar)
@@ -132,11 +140,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         if g["role"] == "outro" and tl.get("sourcesLine"):
             ev.append(f"Dialogue: 4,{_ass_time(g['start'])},{_ass_time(end)},Src,,0,0,0,,{_esc(tl['sourcesLine'])}")
     for sh in tl.get("shots", []):
-        if sh.get("credit"):
+        if sh.get("credit") and tl.get("showCredits", False):
             ev.append(f"Dialogue: 4,{_ass_time(sh['start'])},{_ass_time(min(sh['end'], nar))},Small,,0,0,0,,"
                       f"Credit: {_esc(sh['credit'])}")
     for c in tl["captions"]:
         ws = c["words"]
+        if plain:
+            ev.append(f"Dialogue: 3,{_ass_time(c['start'])},{_ass_time(c['end'])},Cap,,0,0,0,,"
+                      f"{_esc(' '.join(w['text'] for w in ws))}")
+            continue
         for i, w in enumerate(ws):
             st = c["start"] if i == 0 else w["start"]
             en = ws[i + 1]["start"] if i + 1 < len(ws) else c["end"]

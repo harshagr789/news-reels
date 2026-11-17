@@ -117,14 +117,21 @@ and the **news-pipeline feeds**. Choose engines in `search.engines`.
 - **Data cards:** a segment can carry a `stat` (value, label, up/down): an animated count-up card.
 - **Theme styling:** `brand.themes` sets the accent colour and top-bar label per theme
   (MARKETS, TECH, AI, SPORTS, POLITICS).
+- **Text style:** `render.style: plain` (default) uses calm sentence-case headlines with a thin accent line,
+  one readable phrase per caption in a soft box, a small "NewsBuddy · Markets" label and simple stat
+  cards. ALL-CAPS on-screen text from the script is converted to sentence case, keeping names and acronyms
+  as the narration writes them. `bold` is the earlier look (uppercase Anton headline boxes, word-by-word
+  highlighted captions).
+- **Credits:** not shown on screen (`render.credits: false`); `render/credits.txt` lists them for the post
+  caption where a licence asks for attribution.
 - **Closing card:** after the narration, the frame dims and a brand/follow card plays (`render.tail_s`),
   so it never covers a face mid-story.
 - **Cover:** `render/cover.jpg` is a separate Remotion still with the hook text inside the middle 3:4
   (what Instagram's profile grid shows).
-- **Sound:** a music bed under the voice, ducked while words are spoken, plus a whoosh on cuts and a pop
-  when a stat card lands. Licensed tracks in `assets/music/<theme>/` (or `assets/music/default/`) are used
-  first; otherwise a bed is synthesised per mood (no licensing questions; replace with real tracks for a
-  more polished sound). See `audio.*` in settings.
+- **Sound:** a music bed under the voice, ducked while words are spoken, and a soft pop when a stat card
+  lands (whooshes on cuts are off by default: `audio.sfx_on_cuts`). Licensed tracks in `assets/music/<theme>/`
+  (or `assets/music/default/`) are used first; otherwise a bed is synthesised per mood (no licensing
+  questions; replace with real tracks for a more polished sound). See `audio.*` in settings.
 
 Engines:
 - **Remotion** (`remotion/src/NewsReel.tsx`, `Cover.tsx`). Preview with `cd remotion; npx remotion studio`.
@@ -152,9 +159,9 @@ Engines:
   Set the key once (never commit it): `setx SARVAM_API_KEY "<key>"`.
   **Voice per theme:** the scout labels each story `ai`, `finance`, `tech`, `sports`, `politics` or
   `other` (keywords decide if the label is missing), and `voice.sarvam.themes` maps the theme to a
-  speaker and pace: Shubh (narration) at 1.2 for AI, finance and tech; Ashwin (sports, energetic) at 1.25
-  for sports; Anand (news) at 1.0 for politics. Paces were picked by measuring words per minute
-  (~165 wpm for explainers, ~180 for sports).
+  speaker and pace: Shubh (narration) at 1.2 for AI, finance and tech; Sarang (narration) at 1.15 for
+  sports (the clearest of 10 voices tested on sports lines with player names: 3% word error vs 15% for
+  the "sports energetic" persona); Anand (news) at 1.0 for politics.
   Audition voices: `python -m newsreels voices` writes samples to `runs/_voices/`; v4-flash persona ids
   look like `shubh_en_narration`, `simran_en_narration`, `ritu_en_reels`.
 - **edge**: Microsoft Edge neural voices through `edge-tts` (free, online), with engine word timings.

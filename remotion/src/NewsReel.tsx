@@ -12,12 +12,11 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
-import {loadFont as loadAnton} from '@remotion/google-fonts/Anton';
-import {loadFont as loadInter} from '@remotion/google-fonts/Inter';
 import type {Brand, Caption, Segment, Shot, Stat, Timeline} from './types';
+import {BODY, HEAD} from './fonts';
+import {PlainCaption, PlainEndCard, PlainHeadline, PlainSources, PlainStat, PlainTopBar} from './Plain';
 
-export const {fontFamily: HEAD} = loadAnton('normal', {weights: ['400'], subsets: ['latin']});
-export const {fontFamily: BODY} = loadInter('normal', {weights: ['600', '800'], subsets: ['latin']});
+export {BODY, HEAD};
 
 // Layout (1080x1920). Instagram covers roughly the bottom 20% and the right edge; text stays clear of it.
 const HEADLINE_TOP = 230;
@@ -29,6 +28,7 @@ export const NewsReel: React.FC<Timeline> = (t) => {
   const {fps} = useVideoConfig();
   const f = (s: number) => Math.round(s * fps);
   const endFrame = f(t.narrationEnd);
+  const plain = t.style !== 'bold';
   return (
     <AbsoluteFill style={{backgroundColor: '#0b0d12'}}>
       {t.shots.map((sh, i) => {
@@ -38,7 +38,7 @@ export const NewsReel: React.FC<Timeline> = (t) => {
         const dur = Math.max(1, (next ? f(sh.end) : t.durationInFrames) - from + extra);
         return (
           <Sequence key={`s${i}`} from={from} durationInFrames={dur} layout="absolute-fill">
-            <ShotLayer shot={sh} brand={t.brand} first={i === 0} />
+            <ShotLayer shot={sh} brand={t.brand} first={i === 0} punchAmt={t.punch ?? 1.015} />
           </Sequence>
         );
       })}
@@ -46,10 +46,14 @@ export const NewsReel: React.FC<Timeline> = (t) => {
       {t.segments.map((seg, i) => {
         const from = f(seg.start);
         const dur = Math.max(1, Math.min(endFrame, f(seg.end)) - from);
+        const badge = i === 0 ? t.badge : '';
         return (
           <Sequence key={`h${i}`} from={from} durationInFrames={dur} layout="absolute-fill">
-            <Headline seg={seg} brand={t.brand} badge={i === 0 ? t.badge : ''} />
-            {seg.role === 'outro' && t.sourcesLine ? <SourcesLine text={t.sourcesLine} /> : null}
+            {plain
+              ? <PlainHeadline seg={seg} brand={t.brand} badge={badge} text={seg.onscreenPlain || seg.onscreen} />
+              : <Headline seg={seg} brand={t.brand} badge={badge} />}
+            {seg.role === 'outro' && t.sourcesLine
+              ? (plain ? <PlainSources text={t.sourcesLine} /> : <SourcesLine text={t.sourcesLine} />) : null}
           </Sequence>
         );
       })}
@@ -59,28 +63,28 @@ export const NewsReel: React.FC<Timeline> = (t) => {
         return (
           <Sequence key={`st${i}`} from={from} durationInFrames={Math.max(1, Math.min(endFrame, f(seg.end)) - from)}
             layout="absolute-fill">
-            <StatCard stat={st} brand={t.brand} />
+            {plain ? <PlainStat stat={st} /> : <StatCard stat={st} brand={t.brand} />}
           </Sequence>
         );
       })}
-      {t.shots.map((sh, i) => (sh.credit ? (
+      {t.showCredits ? t.shots.map((sh, i) => (sh.credit ? (
         <Sequence key={`c${i}`} from={f(sh.start)} durationInFrames={Math.max(1, Math.min(endFrame, f(sh.end)) - f(sh.start))}
           layout="absolute-fill">
           <Credit text={sh.credit} />
         </Sequence>
-      ) : null))}
+      ) : null)) : null}
       {t.captions.map((c, i) => {
         const from = f(c.start);
         return (
           <Sequence key={`k${i}`} from={from} durationInFrames={Math.max(1, f(c.end) - from)} layout="absolute-fill">
-            <CaptionChunk c={c} brand={t.brand} />
+            {plain ? <PlainCaption c={c} /> : <CaptionChunk c={c} brand={t.brand} />}
           </Sequence>
         );
       })}
       <Sequence from={endFrame} layout="absolute-fill">
-        <EndCard brand={t.brand} />
+        {plain ? <PlainEndCard brand={t.brand} /> : <EndCard brand={t.brand} />}
       </Sequence>
-      <TopBar t={t} />
+      {plain ? <PlainTopBar t={t} /> : <TopBar t={t} />}
       {t.audio ? <Audio src={staticFile(t.audio)} /> : null}
       {t.music ? <MusicBed t={t} /> : null}
       {t.sfx.map((x, i) => (
@@ -93,14 +97,15 @@ export const NewsReel: React.FC<Timeline> = (t) => {
 };
 
 // ------------------------------------------------------------------ visuals
-const ShotLayer: React.FC<{shot: Shot; brand: Brand; first: boolean}> = ({shot, brand, first}) => {
+const ShotLayer: React.FC<{shot: Shot; brand: Brand; first: boolean; punchAmt: number}> = ({shot, brand, first, punchAmt}) => {
   const frame = useCurrentFrame();
   const {durationInFrames, fps} = useVideoConfig();
   const p = interpolate(frame, [0, Math.max(durationInFrames, 20)], [0, 1], {extrapolateRight: 'clamp'});
   const opacity = shot.transition === 'fade' && !first
     ? interpolate(frame, [0, XFADE], [0, 1], {extrapolateRight: 'clamp'}) : 1;
-  // hard cuts land with a small punch so the edit feels intentional
-  const punch = shot.transition === 'cut' ? interpolate(frame, [0, 6], [1.06, 1], {extrapolateRight: 'clamp'}) : 1;
+  // hard cuts can land with a slight punch so the edit feels intentional (render.cut_punch; 1 = none)
+  const punch = shot.transition === 'cut' && punchAmt > 1
+    ? interpolate(frame, [0, 6], [punchAmt, 1], {extrapolateRight: 'clamp'}) : 1;
   const [z0, z1] = shot.zoom || [1, 1.08];
   const zoom = (z0 + (z1 - z0) * p) * punch;
   const [ox, oy] = shot.origin || [0.5, 0.5];

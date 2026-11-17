@@ -103,6 +103,11 @@ def run_qc(story: Story, reel: Path) -> dict:
     write_srt(tl, rd / "captions.srt")
     media = read_json(story.p("media_index.json"), []) or []
     used = {sh.get("src") for sh in shots}
+    credits = []
+    for m in media:
+        if m["path"] in used and m.get("credit") and m["credit"] not in credits:
+            credits.append(m["credit"])
+    (rd / "credits.txt").write_text("Images/video: " + ", ".join(credits) + "\n" if credits else "", encoding="utf-8")
     review_rights = sorted({m["credit"] for m in media if m["rights"] not in ("official", "cc") and m["path"] in used})
     res = {"file": reel.name, "duration": round(dur, 2), "resolution": f"{v.get('width')}x{v.get('height')}",
            "black_s": black, "lufs": lufs, "shots": len(shots), "longest_shot_s": max(lens) if lens else None,

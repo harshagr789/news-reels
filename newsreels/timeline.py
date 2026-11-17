@@ -4,6 +4,7 @@ and SFX. Renderers (Remotion, ffmpeg) only draw what is described here."""
 from __future__ import annotations
 
 import math
+import re
 from datetime import datetime, timezone
 
 from . import articles
@@ -16,6 +17,54 @@ from .voice import caption_chunks
 
 W, H = 1080, 1920
 TEXT_ZONES = {"headline": (210, 480), "captions": (1120, 1280), "stat": (800, 1060)}
+
+
+SMALL_WORDS = {"a", "an", "and", "as", "at", "by", "for", "in", "is", "it", "of", "on", "or", "the", "to", "up", "vs",
+               "new", "now", "win", "big", "top", "how", "why", "not", "all", "out", "off", "per", "no", "yes", "may",
+               "set", "hit", "cut", "bid", "row", "war", "law", "ban", "but", "can", "who", "his", "her", "you",
+               "your", "our", "its", "over", "past", "next", "more", "less", "with", "from", "into", "than", "this"}
+
+
+MONTHS = {"jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec", "january", "february",
+          "march", "april", "june", "july", "august", "september", "october", "november", "december", "monday",
+          "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
+
+
+def plain_case(onscreen: str, narration: str) -> str:
+    """Headline-style ALL CAPS text -> sentence case, keeping names and acronyms as the narration writes them."""
+    if not onscreen or onscreen != onscreen.upper():
+        return onscreen
+    # how each word is written in the narration (ignoring capitals that only come from starting a sentence)
+    forms: dict[str, set[str]] = {}
+    for sent in re.split(r"(?<=[.!?])\s+", narration):
+        for j, w in enumerate(re.findall(r"[\w'’.-]+", sent)):
+            w = w.strip(".'’")
+            if not w or (j == 0 and w[:1].isupper() and w[1:] == w[1:].lower()):
+                continue
+            forms.setdefault(w.lower(), set()).add(w)
+    out = []
+    for i, w in enumerate(onscreen.split()):
+        core = re.sub(r"^[^\w]+|[^\w%]+$", "", w)
+        lead, trail = w[:w.find(core)] if core else "", w[w.find(core) + len(core):] if core else ""
+        key = core.lower()
+        base = re.sub(r"['’]s$", "", key)
+        seen = forms.get(key) or forms.get(base) or set()
+        if not core or re.search(r"\d", core):
+            rep = core
+        elif seen and any(x == x.lower() for x in seen):
+            rep = key                               # written in lowercase somewhere: an ordinary word
+        elif seen:
+            best = sorted(seen, key=lambda x: (x != x.upper(), x))[0]
+            rep = best if forms.get(key) else best + core[len(base):].lower()  # ISRO, Kohli, Sehwag's
+        elif key in MONTHS:
+            rep = key.capitalize()                  # Feb, Sept ...
+        elif len(core) <= 3 and core.isupper() and key not in SMALL_WORDS:
+            rep = core                              # likely an acronym (ICC, ODI, IPO)
+        else:
+            rep = key
+        out.append(lead + rep + trail)
+    text = " ".join(out)
+    return text[:1].upper() + text[1:]
 
 
 def _cuts(start: float, end: float, k: int, candidates: list[float], min_len: float = 1.0,
@@ -174,6 +223,7 @@ def build_timeline(story: Story) -> dict:
         seg = {"role": g["role"], "start": round(start, 3), "end": round(end, 3),
                "onscreen": g.get("onscreen", "").replace('"', "").replace("\u201c", "").replace("\u201d", ""),
                "text": g["text"]}
+        seg["onscreenPlain"] = plain_case(seg["onscreen"], " ".join(x["text"] for x in script["segments"]))
         if isinstance(g.get("stat"), dict):
             seg["stat"] = {"value": str(g["stat"].get("value", "")), "label": str(g["stat"].get("label", "")),
                            "direction": g["stat"].get("direction", "none"),
@@ -191,19 +241,27 @@ def build_timeline(story: Story) -> dict:
         if o and o not in outlets:
             outlets.append(o)
     audio = stage_audio(story.dir, theme)
-    sfx_scale = float(s.get("audio.sfx_volume", 0.35)) / 0.35
+    sfx_scale = float(s.get("audio.sfx_volume", 0.25)) / 0.35
     sfx = []
     if audio.get("sfx"):
-        sfx += [{"at": sh["start"] - 0.12, "src": audio["sfx"]["whoosh"],
-                 "volume": 0.55 if sh["transition"] == "fade" else 0.3} for sh in shots[1:]]
+        if s.get("audio.sfx_on_cuts", False):
+            sfx += [{"at": sh["start"] - 0.12, "src": audio["sfx"]["whoosh"],
+                     "volume": 0.55 if sh["transition"] == "fade" else 0.3} for sh in shots[1:]]
         sfx += [{"at": seg["stat"]["at"], "src": audio["sfx"]["pop"], "volume": 0.6}
                 for seg in segments if seg.get("stat")]
-        sfx.append({"at": narration_end + 0.05, "src": audio["sfx"]["whoosh"], "volume": 0.5})
+        if s.get("audio.sfx_on_end", False):
+            sfx.append({"at": narration_end + 0.05, "src": audio["sfx"]["whoosh"], "volume": 0.5})
+    style = str(s.get("render.style", "plain"))
+    if style == "plain":  # calmer phrase captions: up to ~6 words / 34 characters per line
+        captions = caption_chunks(ws, max_words=6, max_chars=34)
     tl = {
-        "version": 2, "fps": fps, "width": W, "height": H,
+        "version": 2, "fps": fps, "width": W, "height": H, "style": style,
+        "showCredits": bool(s.get("render.credits", False)), "punch": float(s.get("render.cut_punch", 1.015)),
         "durationInFrames": int(math.ceil(total * fps)), "duration": round(total, 3),
         "narrationEnd": round(narration_end, 3), "theme": theme, "brand": brand,
         "kicker": th.get("label") or str(run.get("area", "")).upper()[:24],
+        "kickerLabel": (lambda k: k if len(k) <= 3 else k.capitalize())(
+            th.get("label") or str(run.get("area", "")))[:24],
         "badge": "JUST IN" if _fresh(story, float(s.get("render.fresh_hours", 6))) else "",
         "title": script.get("title") or dossier.get("headline", ""),
         "audio": voice["audio"], "segments": segments, "shots": shots, "captions": captions,

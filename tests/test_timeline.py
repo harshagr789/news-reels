@@ -50,3 +50,11 @@ def test_long_segments_are_split_and_photos_cropped_to_the_subject(tmp_path):
     assert tl["kicker"] == "MARKETS" and tl["brand"]["accent"] != "#FFD400" and tl["badge"] == ""
     assert tl["music"]["src"].startswith("audio/music") and any(x["src"].endswith("pop.wav") for x in tl["sfx"])
     assert tl["speech"][0][0] == 0.0
+
+
+def test_plain_headlines_use_sentence_case_with_names_from_the_narration():
+    n = "Nifty Bank hit a record. ISRO and Kohli shone at the ICC event in Las Vegas. Sehwag's son was the star."
+    assert timeline.plain_case("SEHWAG'S SON, NEXT BIG THING", n) == "Sehwag's son, next big thing"
+    assert timeline.plain_case("ISRO TO THE RESCUE", n) == "ISRO to the rescue"
+    assert timeline.plain_case("F1 IN VEGAS BY FEB 2037", n) == "F1 in Vegas by Feb 2037"
+    assert timeline.plain_case("Already Mixed Case", n) == "Already Mixed Case"

@@ -19,7 +19,7 @@ concurrency:        # how many stories may be in each stage at once
   research: 3
   media: 2
   voice: 2
-  render: 1
+  render: 2           # Remotion renders in parallel per run (each uses render.concurrency threads)
 
 search:
   engines: [bing, gdelt, feeds]   # bing = news-media-agent's browser search; gdelt = api.gdeltproject.org
@@ -71,7 +71,7 @@ voice:
       ai:       {speaker: shubh_en_narration, pace: 1.2}           # ~165 wpm: clear explainer tempo
       finance:  {speaker: shubh_en_narration, pace: 1.2}
       tech:     {speaker: shubh_en_narration, pace: 1.2}
-      sports:   {speaker: ashwin_en_sports_energetic, pace: 1.25} # ~180-185 wpm: fast, energetic
+      sports:   {speaker: sarang_en_narration, pace: 1.15, temperature: 0.45}  # clearest in a 10-voice test (3% WER); ~160 wpm
       politics: {speaker: anand_hi_news, pace: 1.0}               # ~175 wpm: already brisk at 1.0
   edge:
     voice: en-US-AndrewMultilingualNeural
@@ -86,6 +86,9 @@ voice:
 render:
   engine: remotion    # remotion | ffmpeg
   fallback: ffmpeg    # used when the main engine fails; null to disable
+  style: plain        # plain: calm sentence-case text, phrase captions | bold: big uppercase headline boxes, word-by-word captions
+  credits: false      # show photo credits on screen (credits are always written to credits.txt next to the reel)
+  cut_punch: 1.015    # zoom bump when a hard cut lands (1 = none)
   fps: 30
   width: 1080
   height: 1920
@@ -104,8 +107,10 @@ audio:
   music_dir: assets/music   # optional licensed tracks: assets/music/<theme>/*.mp3|wav (else a generated bed)
   music_volume: 0.16  # bed level between phrases (0-1); ducked to music_duck under speech
   music_duck: 0.06
-  sfx: true           # whoosh on cuts, pop when a stat card lands
-  sfx_volume: 0.35
+  sfx: true           # small sound effects
+  sfx_on_cuts: false  # whoosh on every cut (sounded harsh under the voice; off)
+  sfx_on_end: false   # whoosh into the closing card
+  sfx_volume: 0.25    # pop when a stat card lands
 
 brand:
   name: NewsBuddy

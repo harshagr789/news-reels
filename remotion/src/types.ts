@@ -27,6 +27,7 @@ export type Segment = {
   start: number;
   end: number;
   onscreen: string;
+  onscreenPlain?: string;
   text: string;
   stat?: Stat;
 };
@@ -39,6 +40,10 @@ export type Sfx = {at: number; src: string; volume: number};
 
 export type Timeline = {
   version?: number;
+  style?: 'plain' | 'bold';
+  showCredits?: boolean;
+  punch?: number;
+  kickerLabel?: string;
   fps: number;
   width: number;
   height: number;
