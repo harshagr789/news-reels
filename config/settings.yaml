@@ -14,7 +14,7 @@ reserves: 3         # extra stories the scout ranks, used when a story cannot be
 agents:
   cli: copilot      # GitHub Copilot CLI, run non-interactively (copilot -p)
   model: null       # null = Copilot CLI default
-  timeout_min: {scout: 15, research: 25, media: 45, script: 10, review: 6}
+  timeout_min: {scout: 15, research: 25, media: 45, script: 10, editor: 6, review: 6}
 
 concurrency:        # how many stories may be in each stage at once
   research: 3
@@ -43,9 +43,9 @@ media:
      dreamstime.com, 123rf.com, depositphotos.com, stock.adobe.com, freepik.com, bigstockphoto.com]
 
 script:
-  min_words: 42       # 20-25 s reels (plus a 1.6 s closing card) at ~150-170 words per minute
-  max_words: 66
-  min_voice_s: 15     # measured narration length (the script is sent back until it fits)
+  min_words: 48       # 20-24 s reels (plus a 1.6 s closing card) at ~150-195 words per minute
+  max_words: 70
+  min_voice_s: 19     # measured narration length (the script is sent back until it fits)
   max_voice_s: 24
   max_hook_words: 14
   max_onscreen_words: 5
@@ -55,6 +55,12 @@ script:
   max_stats: 2        # animated number cards per reel
   approx_tolerance: 0.12   # "over 62,000" may round a fact number by up to 12%
   max_attempts: 3
+  editor: true        # a news-editor agent fact-checks and scores the script before it is voiced
+  editor_rounds: 2    # editor -> writer fix rounds at most
+  allowed_initials: [BJP, AAP, NDA, US, UK, UN, AI, IPL, ICC, CEO, MP, MLA, EU, ISRO, NASA, IPO, GDP, RBI, EV,
+                     NATO, BCCI, UPI, TV, F1, GPT, OK, FIFA, NFL, NBA, CBI, IIT, DRS, LBW, MPs, CEOs]
+  banned_words: [tough, brutal, shocking, historic, massive, huge, slammed, blasted, stunning, explosive,
+                 bombshell, outrage, destroyed, epic, insane]
 
 voice:
   provider: sarvam    # sarvam (Bulbul, needs SARVAM_API_KEY) | edge (free Edge neural voices) | sapi (offline)

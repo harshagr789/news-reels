@@ -15,7 +15,7 @@ from .util import all_numbers, numbers_in, outlet_key, read_json, words, write_j
 
 ROLES = {"official", "primary", "wire", "outlet"}
 ATTRIBUTION = re.compile(r"\b(according to|said|says|say|told|report(?:s|ed|edly)?|claim(?:s|ed)?|alleg\w*|"
-                         r"per|announced|confirmed|estimates?)\b", re.I)
+                         r"per|announced|confirmed|estimates?|estimated|forecasts?|expects?|expected)\b", re.I)
 
 
 # ------------------------------------------------------------------ scout
@@ -135,7 +135,7 @@ def _squash(t: str) -> str:
 
 
 # ------------------------------------------------------------------ script
-def check_script(story: Story, media_ids: set[str]) -> tuple[list[str], list[str], dict | None]:
+def check_script(story: Story, media_ids: set[str], bf: dict | None = None) -> tuple[list[str], list[str], dict | None]:
     s = load_settings()
     p = story.p("script.json")
     sc = read_json(p)
@@ -145,6 +145,9 @@ def check_script(story: Story, media_ids: set[str]) -> tuple[list[str], list[str
     facts = {f["id"]: f for f in d.get("facts", [])}
     outlets = {str(x.get("outlet", "")).lower() for x in d.get("sources", []) if x.get("outlet")}
     errs, warns = [], []
+    from .brief import brief
+    bf = bf if bf is not None else brief(story)
+    allowed = allowed_initials()
     segs = sc["segments"]
     roles = [g.get("role") for g in segs]
     if not segs or roles[0] != "hook":
@@ -175,18 +178,19 @@ def check_script(story: Story, media_ids: set[str]) -> tuple[list[str], list[str
             errs.append(f"{tag}: 'onscreen' is empty")
         elif len(words(on)) > limit:
             errs.append(f"{tag}: onscreen text '{on}' is over {limit} words")
-        if re.search(r"[\"\u201c\u201d]", on):
+        if re.search(r"[\"\u201c\u201d]", on) or re.search(r"(^|\s)['\u2018][^'\u2019]+['\u2019](\s|$|[,.?!])", on):
             errs.append(f"{tag}: no quote marks in onscreen text")
+        if re.search(r"\byour take\b", on, re.I):
+            errs.append(f"{tag}: never use 'YOUR TAKE?' on screen; show a fact, date or the either/or instead")
         if g.get("role") == "hook" and len(words(text)) > int(s.get("script.max_hook_words", 14)):
             errs.append(f"{tag}: hook is over {s.get('script.max_hook_words', 14)} words")
-        if g.get("role") == "outro" and not text.rstrip().endswith("?"):
-            errs.append(f"{tag}: outro must end with a question for the comments")
         cited = [f for f in g.get("facts") or []]
         if g.get("role") in ("hook", "beat") and not cited:
             errs.append(f"{tag}: cite the dossier facts it states in 'facts'")
         if unknown := [f for f in cited if f not in facts]:
             errs.append(f"{tag}: unknown fact ids {unknown}")
         fact_text = " ".join(facts[f]["text"] for f in cited if f in facts)
+        errs += [f"{tag}: {e}" for e in spoken_problems(text, fact_text, bf, g.get("role"), allowed)]
         fact_nums = all_numbers(fact_text)
         if bad := sorted(n for n in all_numbers(text) - fact_nums if not approximates(text, n, fact_nums, tol)):
             errs.append(f"{tag}: number(s) {bad} are not in its cited facts (round only with 'over', 'nearly', "
@@ -231,6 +235,13 @@ def check_script(story: Story, media_ids: set[str]) -> tuple[list[str], list[str
         prev_media = ms[-1] if ms else None
     if n_stats > int(s.get("script.max_stats", 2)):
         errs.append(f"use at most {s.get('script.max_stats', 2)} stat cards")
+    errs += plan_problems(sc.get("plan"))
+    errs += ending_problems(segs, bf)
+    for g in segs:
+        on, text = str(g.get("onscreen", "")), str(g.get("text", ""))
+        ow = [w.lower() for w in words(on) if not re.search(r"\d", w)]
+        if len(ow) >= 3 and sum(w in {x.lower() for x in words(text)} for w in ow) / len(ow) >= 0.8:
+            warns.append(f"onscreen '{on}' repeats the narration; show a number, date or plain meaning instead")
     if media_ids and all(m == "card" for g in segs for m in (g.get("media") if isinstance(g.get("media"), list)
                                                             else [g.get("media")])):
         errs.append("media is available but every segment uses 'card'")
@@ -240,6 +251,99 @@ def check_script(story: Story, media_ids: set[str]) -> tuple[list[str], list[str
 APPROX_UP = re.compile(r"\b(over|more than|above|at least|upwards of)\s*$", re.I)       # spoken <= fact
 APPROX_DOWN = re.compile(r"\b(nearly|almost|under|below|close to|just under)\s*$", re.I)  # spoken >= fact
 APPROX_ANY = re.compile(r"\b(about|around|roughly|some|approximately)\s*$", re.I)
+
+TIME_WORDS = re.compile(r"\b(today|tonight|yesterday|this morning|this week|hours later|days later|"
+                        r"minutes later|moments later)\b", re.I)
+JUST_TIME = re.compile(r"\bjust\b(?!\s+(?:under|over|about|a\b|an\b|one\b|two\b|three\b|four\b|five\b|six\b|seven\b|"
+                       r"eight\b|nine\b|ten\b|\d|days?\b|weeks?\b|months?\b|hours?\b|after\b|before\b|"
+                       r"as\b|how\b|what\b|the start\b))", re.I)
+INITIALS = re.compile(r"\b[A-Z][A-Z0-9]{1,5}s?\b")
+SPOKEN_SCORE = re.compile(r"\b\d+\s*[-/\u2013]\s*\d+\b")
+STOP_STARTS = {"the", "a", "an", "and", "but", "so", "now", "it", "this", "that"}
+BAD_OPENERS = re.compile(r"^\s*(?:(?:\S+\s+){0,3}just\b|in an?\b|breaking\b|big news\b)", re.I)
+
+
+def allowed_initials() -> set[str]:
+    import yaml
+
+    from .config import ROOT
+    s = load_settings()
+    ok = {str(x).upper() for x in s.get("script.allowed_initials", []) or []}
+    p = s.get("voice.pronunciations")
+    if p:
+        path = Path(p) if Path(p).is_absolute() else ROOT / p
+        for f in (path, path.with_name(path.stem + ".learned.yaml")):
+            if f.exists():
+                ok |= {str(k).upper() for k in (yaml.safe_load(f.read_text(encoding="utf-8")) or {})}
+    return ok
+
+
+def spoken_problems(text: str, fact_text: str, bf: dict, role: str | None, allowed: set[str]) -> list[str]:
+    """Narration rules: no unsupported time words or loaded adjectives, no initials or '3-1' the voice
+    misreads, and a hook that isn't a headline."""
+    s = load_settings()
+    errs = []
+    ft = fact_text.lower()
+    for m in TIME_WORDS.finditer(text):
+        if m.group(1).lower() not in ft:
+            errs.append(f"'{m.group(1)}' is not backed by the cited facts; drop it or cite the fact with that timing")
+    if JUST_TIME.search(text) and not bf.get("fresh") and " just " not in f" {ft} ":
+        errs.append("'just' implies it happened in the last day or two, but the sources are older; drop 'just'")
+    loaded = [w for w in s.get("script.banned_words", []) or []
+              if re.search(rf"\b{re.escape(w)}\b", text, re.I) and w.lower() not in ft]
+    if loaded:
+        errs.append(f"loaded word(s) {loaded} not in the facts; use the facts' own neutral wording")
+    bad = sorted({m.group().rstrip("s") if m.group().rstrip("s") in allowed else m.group()
+                  for m in INITIALS.finditer(text)} - allowed - {"I", "A"})
+    bad = [b for b in bad if b.rstrip("s") not in allowed]
+    if bad:
+        errs.append(f"the voice can't say {bad} well; write them the way people say them (U19 -> under-19, "
+                    "ODI -> one-day, CFO -> finance chief) or name the thing")
+    if m := SPOKEN_SCORE.search(text):
+        errs.append(f"'{m.group()}' is read badly aloud; say it in words ('three-one', '252 for 8'); "
+                    "keep the digits on screen")
+    if role == "hook" and BAD_OPENERS.search(text):
+        errs.append("the hook opens like a headline ('X just ...', 'In a ...'); open on the angle: a streak, a "
+                    "conflict, a change for the viewer, a surprising number")
+    if role == "hook":
+        first = " ".join(w.lower() for w in words(text)[:2])
+        if any(" ".join(w.lower() for w in words(h)[:2]) == first for h in bf.get("recent_hooks", [])):
+            errs.append(f"the hook starts like a recent reel ('{first} ...'); start differently")
+    return errs
+
+
+def plan_problems(plan) -> list[str]:
+    if not isinstance(plan, dict):
+        return ["add a 'plan' object: angle, viewer_stake, 3 scored hooks, skipped (see Step 1)"]
+    errs = []
+    if len(words(str(plan.get("angle", "")))) < 5:
+        errs.append("plan.angle must be one full sentence: the most surprising or consequential thing")
+    if not str(plan.get("viewer_stake", "")).strip():
+        errs.append("plan.viewer_stake is empty (cite a fact id, or write 'none')")
+    hooks = plan.get("hooks")
+    if not isinstance(hooks, list) or len(hooks) < 3:
+        errs.append("plan.hooks needs 3 candidate hooks from different formulas, each scored stop/clear/true")
+    return errs
+
+
+def ending_problems(segs: list[dict], bf: dict) -> list[str]:
+    if not segs or segs[-1].get("role") != "outro":
+        return []
+    text = str(segs[-1].get("text", "")).strip()
+    ct = bf.get("close_type", "question")
+    errs = []
+    if re.match(r"\s*should\b", text, re.I) or re.search(r"[.!?]\s+should\b", text, re.I):
+        errs.append("outro: don't use a 'Should ...?' question (our page overuses it)")
+    if ct in ("question", "prediction") and not text.endswith("?") and not bf.get("sensitive"):
+        errs.append(f"outro: close_type is '{ct}', so end with a question")
+    if (ct == "next" or bf.get("sensitive")) and "?" in text:
+        errs.append("outro: close_type is 'next' (sensitive or legal story): end with the next date or step as a "
+                    "statement, no question")
+    outro_start = " ".join(w.lower() for w in words(text)[:2])
+    if outro_start and outro_start.split(" ")[0] not in STOP_STARTS and any(" ".join(w.lower() for w in words(o)[:2]) == outro_start
+                           for o in bf.get("recent_outros", [])):
+        errs.append(f"outro starts like a recent reel ('{outro_start} ...'); vary it")
+    return errs
 
 
 def approximates(text: str, num: str, fact_nums: set[str], tol: float) -> bool:

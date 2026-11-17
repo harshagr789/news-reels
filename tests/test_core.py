@@ -42,6 +42,11 @@ def test_caption_chunks_break_at_punctuation_and_segments():
     assert [[w["text"] for w in c["words"]] for c in chunks] == [["One", "two."], ["Three"], ["four", "five"]]
 
 
+BF = {"close_type": "question", "fresh": False, "sensitive": False, "recent_hooks": [], "recent_outros": []}
+PLAN = {"angle": "Jio wants its own satellite network for India.", "viewer_stake": "F1: internet in villages",
+        "hooks": [{"text": "a"}, {"text": "b"}, {"text": "c"}], "skipped": []}
+
+
 def _article(d: Path, aid: str, url: str, text: str, quality="ok"):
     (d / "research" / "articles").mkdir(parents=True, exist_ok=True)
     write_json(d / "research" / "articles" / f"001_x__{aid}.json",
@@ -99,9 +104,9 @@ def test_script_gate(story):
     good = {"segments": [seg("hook", "Jio plans 1,600 satellites for India.", ["F1"]),
                          seg("beat", "Talks with ISRO began, reports say. " + filler, ["F2"], "m02"),
                          seg("beat", "More detail here. " + filler, ["F1"]),
-                         seg("outro", "Would you switch?", [], "m02")]}
+                         seg("outro", "Would you switch?", [], "m02")], "plan": PLAN}
     write_json(story.p("script.json"), good)
-    errs, _, _ = check_script(story, {"m01", "m02"})
+    errs, _, _ = check_script(story, {"m01", "m02"}, BF)
     assert errs == [], errs
 
     bad = json.loads(json.dumps(good))
@@ -110,7 +115,7 @@ def test_script_gate(story):
     bad["segments"][3]["text"] = "That is all."
     bad["segments"][2]["media"] = "m09"
     write_json(story.p("script.json"), bad)
-    errs = " ".join(check_script(story, {"m01", "m02"})[0])
+    errs = " ".join(check_script(story, {"m01", "m02"}, BF)[0])
     assert "['2000', '23']" in errs
     assert "attribute it" in errs
     assert "end with a question" in errs
@@ -134,9 +139,9 @@ def test_script_rules_for_rounding_media_lists_hook_and_stats(story):
                          seg("beat", "Nifty Bank closed over 62,000. " + filler, ["F2"], ["m03", "m02"],
                              stat={"value": "62,422", "label": "Nifty Bank record", "direction": "up"}),
                          seg("beat", "More detail here. " + filler, ["F1"], "m03"),
-                         seg("outro", "Would you switch?", [], ["card"])]}
+                         seg("outro", "Would you switch?", [], ["card"])], "plan": PLAN}
     write_json(story.p("script.json"), good)
-    errs, _, _ = check_script(story, media)
+    errs, _, _ = check_script(story, media, BF)
     assert errs == [], errs
 
     bad = json.loads(json.dumps(good))
@@ -145,7 +150,7 @@ def test_script_rules_for_rounding_media_lists_hook_and_stats(story):
     bad["segments"][2]["media"] = ["m02", "m03", "m02", "m03"]         # too many
     bad["segments"][3]["onscreen"] = 'SAY "NO"'
     write_json(story.p("script.json"), bad)
-    errs = " ".join(check_script(story, media)[0])
+    errs = " ".join(check_script(story, media, BF)[0])
     assert "screenshot/chart" in errs and "stat value ['62000']" in errs
     assert "give 1-3 media ids" in errs and "no quote marks" in errs
 
@@ -161,8 +166,29 @@ def test_long_segments_need_several_media_when_available(story):
                         "media": ["m03", "m04"]},
                        {"role": "outro", "text": "Would you switch?", "onscreen": "YOUR TAKE?", "facts": [], "media": "m01"}]}
     write_json(story.p("script.json"), sc)
-    errs = check_script(story, {f"m0{i}": {} for i in range(1, 5)})[0]
+    errs = check_script(story, {f"m0{i}": {} for i in range(1, 5)}, BF)[0]
     assert [e for e in errs if "2-3 different media" in e] == [
         "segment 2 (beat): this segment runs over 3 seconds; give it 2-3 different media ids so the picture changes"]
     # with fewer than 4 media items available, one item per segment is acceptable
-    assert not [e for e in check_script(story, {"m01": {}, "m02": {}, "m03": {}})[0] if "2-3 different" in e]
+    assert not [e for e in check_script(story, {"m01": {}, "m02": {}, "m03": {}}, BF)[0] if "2-3 different" in e]
+
+
+def test_spoken_rules_endings_and_plan():
+    from newsreels.validate import ending_problems, plan_problems, spoken_problems
+    ok = {"U19", "BJP"}
+    j = lambda t, ft="", bf=BF, role="beat": " ".join(spoken_problems(t, ft, bf, role, ok))  # noqa: E731
+    assert "'just'" in j("India just won the series.")
+    assert j("India just won the series.", bf={**BF, "fresh": True}) == ""
+    assert j("They won by just 22 runs.") == ""  # "just" meaning "only"
+    assert "'Hours later'" in j("Hours later, he quit.") and j("Hours later, he quit.", "hours later he quit") == ""
+    assert "loaded word" in j("A tough ruling.") and "can't say ['CFO', 'ODI']" in j("The CFO saw the ODI.")
+    assert j("The U19 side and the BJP.") == "" and "three-one" in j("India won 3-1.")
+    assert "headline" in j("The ICC just locked in its calendar.", role="hook")
+    assert "recent reel" in j("New Zealand had won 11 series.", bf={**BF, "recent_hooks": ["New Zealand lost."]},
+                              role="hook")
+    outro = lambda t, **kw: " ".join(ending_problems([{"role": "outro", "text": t}], {**BF, **kw}))  # noqa: E731
+    assert "Should" in outro("Should courts listen?") and outro("Kohli or Gill: who leads?") == ""
+    assert "end with a question" in outro("Hearing on December 9.")
+    assert "no question" in outro("Will she win?", close_type="next") and outro("Hearing on Dec 9.", close_type="next") == ""
+    assert "no question" in outro("Who is right?", sensitive=True)
+    assert plan_problems(PLAN) == [] and "plan" in plan_problems(None)[0]

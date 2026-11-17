@@ -97,11 +97,20 @@ def test_pronunciation_flags_ignore_near_misses_numbers_and_known_names(monkeypa
     heard = [{"text": t, "start": i * 0.3, "end": i * 0.3 + 0.25} for i, t in enumerate(
         "Geo rose 21% past Skyroad and potholes.".split())]
     monkeypatch.setattr(voice, "whisper_words", lambda p: heard)
+    monkeypatch.setattr(voice, "sarvam_heard", lambda p: None)
     p = tmp_path / "a.wav"
     p.write_bytes(_wav(3.0))
     _, method, heard_txt, flags = voice.segment_word_times(script, [p], [(0.0, 3.0)])
     assert method == "whisper" and heard_txt[0].startswith("Geo rose")
     assert flags == ["borrowers"]  # Jio (heard_ok), number words and Skyroot~Skyroad are not flagged
+    # Sarvam's recogniser, when available, judges pronunciation; split words ("Chat GPT") still match
+    script = {"segments": [{"text": "ChatGPT and Kejriwal and borrowers."}]}
+    monkeypatch.setattr(voice, "sarvam_heard", lambda p: "Chat GPT and Kejriwal and potholes.")
+    _, _, heard_txt, flags = voice.segment_word_times(script, [p], [(0.0, 3.0)])
+    assert heard_txt[0].startswith("Chat GPT") and flags == ["borrowers"]
+    from newsreels.themes import story_theme
+    assert story_theme({"theme": "politics", "area": "AI/Tech", "title": "US chip rules"}) == "ai"
+    assert story_theme({"theme": "tech", "area": "AI/Tech"}) == "tech"
 
 
 def test_theme_picks_voice_and_pace(tmp_path, sarvam):

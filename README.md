@@ -23,7 +23,8 @@ area ──► 1a SCOUT ──► stories.json (3 picks + reserves)
               └─► story 3 ─┘
                    1b RESEARCH  agent: search -> fetch -> replace failed sources -> dossier.json
                    2  MEDIA     agent: news-media-agent (photos + official clips) + supervisor follow-ups
-                   3  SCRIPT    agent: script.json (hook, beats, question), checked against the dossier
+                   3  SCRIPT    agent: plan (angle, stake, 3 scored hooks) -> script.json, checked against
+                                the dossier; editor agent fact-checks every claim and scores it (2 rounds)
                    4a VOICE     Sarvam Bulbul per segment (+ Vosk word timing) or edge-tts, -14 LUFS
                    4b TIMELINE  timeline.json: segments, media, onscreen text, caption chunks
                    4c RENDER    Remotion template (ffmpeg fallback) -> render/reel.mp4
@@ -38,7 +39,7 @@ it and takes the next reserve story, so a run still ends with the number of reel
 | scout | yes | `nr search`, `nr check-stories` | `_scout/stories.json` (run folder) | seed URLs must come from a real search, 2+ outlets per story |
 | research | yes | `nr search/fetch/sources/read/check-dossier` | `dossier.json`, `research/` | 3+ full articles from 3+ outlets; numbers must appear in cited articles; fact status recomputed (2+ outlets = confirmed) |
 | media | yes | `nm ...` (news-media-agent tools) | `media/`, `media_index.json` | supervisor: 4+ kept photos/clips and `finish` called, else up to 2 follow-ups naming the uncovered shots (asks for official clips when material is thin) |
-| script | yes | `nr dossier/media/check-script` | `script.json` | 42-66 words (20-25 s), 1-3 media per segment, hook never opens on a screenshot/chart, exact numbers on screen and in stat cards (narration may round with "over"/"nearly"), no quotes in on-screen text, hook <= 14 words, every claim cites facts, numbers match facts, single-source facts attributed, outro is a question, valid media ids; then the narration is synthesized and measured (17-28.5 s) and sent back if it doesn't fit |
+| script | yes, plus the editor | `nr dossier/media/check-script` | `script.json`, `edit.json` | `nr dossier` adds a `brief`: theme (the run's area wins when the scout's label belongs to another voice group), scout angle, freshness, sensitivity, the ending to use (rotates per theme: question, prediction, next date, twist; sensitive stories always end on the next step) and recent hooks and endings. Gates: a `plan` (angle, viewer stake, 3 scored hooks), 48-70 words, no time words ("just", "hours later") without a fact or fresh sources, no loaded adjectives (`script.banned_words`), no initials outside `script.allowed_initials` or the pronunciations, no "3-1" or "252/8" in the narration, no headline-style hook ("X just ..."), no hook or ending that starts like a recent reel, no "Should ...?" or "YOUR TAKE?", plus the number, attribution and media rules. Then the narration is synthesized and measured (19-24 s). Then the `reel-editor` agent marks every claim SUPPORTED, OVERCLAIM, UNSUPPORTED or UNATTRIBUTED and scores 8 rubric items; anything below 4 goes back to the writer with line edits (`script.editor_rounds`) |
 | voice | no | | `audio/voiceover.wav`, `audio/words.json` | |
 | timeline | no | | `timeline.json` | |
 | render | no | | `render/reel.mp4` (or `reel.ffmpeg.mp4`) | |
@@ -73,7 +74,10 @@ runs/2026-11-17_1945_india-technology/
 
 Every reel that passes QC is also copied, ready to post, to
 `exports/<theme>/<date>_<story>/` (`reel.mp4`, `cover.jpg`, `caption.txt`, `credits.txt`, `captions.srt`,
-`qc.json`). Re-export a run with `python -m newsreels export runs/<run>`.
+`qc.json`). A reel voiced by the fallback engine (for example, Sarvam out of credits) goes to
+`exports/_needs_revoice/<theme>/...` instead. Re-run its voice stage once credits are back
+(`python -m newsreels story <story dir> --from voice --no-review`) and it moves into the ready folder.
+Re-export a run with `python -m newsreels export runs/<run>`.
 
 ## Setup (Windows, once)
 
@@ -154,8 +158,10 @@ Engines:
   script's length check and the voice stage pay once and scene cuts land exactly between segments.
   Sarvam's API returns no word timings, so words are timed inside each segment by **faster-whisper**
   (`small.en`, CPU, ~1.6 s per segment; much better than Vosk on Indian English and acronyms), with the
-  offline Vosk model as fallback. Whisper's transcript is also compared with the script: words it did not
-  hear are listed as "possibly mispronounced" in QC.
+  offline Vosk model as fallback. Sarvam's own speech-to-text (`saarika:v2.5`, `voice.check_stt: sarvam`,
+  cached as `*.stt.txt`) then listens to each segment: script words it did not hear are listed as "possibly
+  mispronounced" in QC. Whisper `small.en` alone misheard correct Indian names ("Kejriwal" failed 8 of 8
+  takes on Whisper, 2 of 2 on Sarvam), so it only times words now.
   **Pronunciations:** before the voice engine sees the text, `speakable()` rewrites codes it misreads
   (scores like 3-1 -> "three-one", dashes -> commas), then `config/pronunciations.yaml` respells words
   (ICRA -> Ikra, Axar -> Uk-shar ...); captions keep the script's spelling. **Name fixer:** when Whisper

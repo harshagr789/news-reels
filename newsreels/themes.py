@@ -16,10 +16,10 @@ KEYWORDS = {
     "tech": ["tech", "technology", "smartphone", "iphone", "apple", "google", "microsoft", "samsung", "satellite",
              "isro", "spacex", "rocket", "launch", "startup", "startups", "app", "software", "chip", "chips",
              "semiconductor", "5g", "internet", "data centre", "data center", "cyber", "outage", "ev", "electric"],
-    "sports": ["cricket", "ipl", "bcci", "test match", "odi", "t20", "football", "fifa", "isl", "hockey", "tennis",
+    "sports": ["sports", "sport", "cricket", "ipl", "bcci", "test match", "odi", "t20", "football", "fifa", "isl", "hockey", "tennis",
                "olympic", "olympics", "kabaddi", "badminton", "wrestling", "athletics", "match", "series", "wicket",
                "century", "goal", "medal", "tournament", "world cup", "champions", "kohli", "rohit", "neeraj"],
-    "politics": ["election", "elections", "poll", "polls", "parliament", "lok sabha", "rajya sabha", "minister",
+    "politics": ["politics", "political", "election", "elections", "poll", "polls", "parliament", "lok sabha", "rajya sabha", "minister",
                  "pm modi", "modi", "bjp", "congress", "aap", "government", "cabinet", "opposition", "assembly",
                  "chief minister", "governor", "president", "supreme court", "high court", "bill", "protest",
                  "diplomatic", "summit", "sanctions", "ceasefire", "vote", "mla", "mp"],
@@ -33,9 +33,16 @@ def classify(text: str) -> str:
     return best if scores[best] > 0 else "other"
 
 
+GROUPS = {"ai": "tech", "finance": "tech", "tech": "tech", "sports": "sports", "politics": "politics"}
+
+
 def story_theme(spec: dict) -> str:
     th = str(spec.get("theme", "")).strip().lower()
-    if th in THEMES:
-        return th
-    return classify(" ".join([spec.get("title", ""), spec.get("angle", ""), spec.get("query", ""),
-                              " ".join(spec.get("keywords", []) or []), spec.get("area", "")]))
+    if th not in THEMES:
+        th = classify(" ".join([spec.get("title", ""), spec.get("angle", ""), spec.get("query", ""),
+                                " ".join(spec.get("keywords", []) or []), spec.get("area", "")]))
+    # a reel made for the "AI/Tech" page keeps the tech voice and look even if the scout tagged it politics
+    area = classify(spec.get("area", "")) if spec.get("area") else "other"
+    if area != "other" and GROUPS.get(th) != GROUPS.get(area):
+        return area
+    return th

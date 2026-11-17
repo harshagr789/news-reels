@@ -76,10 +76,14 @@ def cmd_check_dossier(a):
 
 
 def cmd_dossier(a):
+    from .brief import brief
     st = story_from_env_or_cwd()
     d = read_json(st.p("dossier.json"), {}) or {}
-    emit({k: d.get(k) for k in ("headline", "summary", "what_happened", "why_it_matters", "whats_next", "facts",
-                                "quotes", "timeline", "sources", "notes") if d.get(k)})
+    out = {k: d.get(k) for k in ("headline", "summary", "what_happened", "why_it_matters", "whats_next", "facts",
+                                 "quotes", "timeline", "sources", "notes", "event_date", "india_angle", "best_detail",
+                                 "balance_fact", "explainers", "sensitivity") if d.get(k)}
+    out["brief"] = brief(st)
+    emit(out)
 
 
 def cmd_media(a):

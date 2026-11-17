@@ -195,12 +195,50 @@ def do_media(story: Story, log: Logger) -> dict:
         return {"items": len(items), "error": str(e)[:200]}
 
 
+def run_editor(story: Story, log: Logger) -> dict | None:
+    """The news-editor agent fact-checks script.json against the dossier and scores it; returns edit.json."""
+    s = load_settings()
+    out = story.p("edit.json")
+    out.unlink(missing_ok=True)
+    prompt = (skill_text("reel-editor") + "\n\n---\nYour working folder is this story's folder. Read script.json, "
+              "then run `nr dossier`. Write edit.json.")
+    run_agent(prompt, cwd=story.dir, log=story.p("logs", "editor.log"), allow=agent_allow(out),
+              timeout_min=float(s.get("agents.timeout_min.editor", 6)), env={"NEWSREELS_STORY": story.dir},
+              name="editor")
+    v = read_json(out, None)
+    if not isinstance(v, dict):
+        log("editor: no verdict written", story.name)
+        return None
+    scores = v.get("scores") or {}
+    bad_claims = [c for c in v.get("claims") or [] if str(c.get("verdict", "")).upper() != "SUPPORTED"]
+    v["ok"] = bool(v.get("ok")) and not bad_claims and all(int(x) >= 4 for x in scores.values()
+                                                            if isinstance(x, (int, float)))
+    log(f"editor: {'ok' if v['ok'] else 'needs fixes'} {scores} ({len(bad_claims)} claim issue(s))", story.name)
+    return v
+
+
+def _editor_message(v: dict) -> str:
+    lines = ["A senior news editor reviewed your script. Apply these fixes in script.json (only dossier facts; "
+             "keep the length about the same), then run `nr check-script` until ok:"]
+    for c in v.get("claims") or []:
+        if str(c.get("verdict", "")).upper() != "SUPPORTED":
+            lines.append(f"- segment {c.get('segment')}: {c.get('verdict')}: '{c.get('claim')}': {c.get('why')}")
+    for f in v.get("fixes") or []:
+        lines.append(f"- segment {f.get('segment')}: {f.get('problem')} -> {f.get('suggestion')}")
+    low = {k: x for k, x in (v.get("scores") or {}).items() if isinstance(x, (int, float)) and x < 4}
+    if low:
+        lines.append(f"- weak scores to lift: {low}")
+    if v.get("better_hook"):
+        lines.append(f"- a stronger hook to consider: {v['better_hook']}")
+    return "\n".join(lines)
+
+
 def do_script(story: Story, log: Logger) -> dict:
     s = load_settings()
     items = media.media_index(story)
     ids = {m["id"]: m for m in items}
     prompt = (skill_text("reel-scriptwriter") + "\n\n---\nYour working folder is this story's folder. "
-              "Start with `nr dossier` and `nr media`.")
+              "Start with `nr dossier` (read `brief` first) and `nr media`.")
     feedback = story.p("render", "review_feedback.txt")
     if feedback.exists():
         prompt += ("\n\nA previous version of this reel was reviewed. Fix these problems in the new script "
@@ -212,10 +250,12 @@ def do_script(story: Story, log: Logger) -> dict:
     res = run_agent(prompt, cwd=story.dir, log=story.p("logs", "script.log"), allow=allow, timeout_min=t, env=env,
                     name="script")
     lo_s, hi_s = float(s.get("script.min_voice_s", 17)), float(s.get("script.max_voice_s", 28.5))
-    attempts, dur = 0, None
+    from .brief import brief as _brief
+    bf = _brief(story)
+    attempts, dur, editor_rounds, verdict = 0, None, 0, None
     while True:
         attempts += 1
-        errs, warns, sc = check_script(story, ids)
+        errs, warns, sc = check_script(story, ids, bf)
         if not errs:
             # the gate passed; now check the real spoken length
             dur = voice.measure(sc, story.p("audio", "cache"), story_theme(story.spec))
@@ -226,8 +266,17 @@ def do_script(story: Story, log: Logger) -> dict:
                         f"{int(hi_s * 0.95 * wps)} words (now {n}): drop the weakest beat or shorten sentences; "
                         "numbers take long to say"]
             elif dur < lo_s:
-                errs = [f"the narration takes only {dur:.1f}s; add a beat or detail to reach about "
-                        f"{int((lo_s + 4) * wps)} words (now {n})"]
+                errs = [f"the narration takes only {dur:.1f}s; it must be {lo_s:.0f}-{hi_s:.0f}s. Add your best "
+                        f"skipped fact to reach about {int((lo_s + 2.5) * wps)} words (now {n})"]
+        if not errs and s.get("script.editor", True) and editor_rounds < int(s.get("script.editor_rounds", 2)):
+            editor_rounds += 1
+            verdict = run_editor(story, log)
+            if verdict and not verdict["ok"]:
+                attempts = 0
+                res = run_agent(_editor_message(verdict), cwd=story.dir, log=story.p("logs", "script.log"),
+                                allow=allow, timeout_min=t, env=env, resume=res.session_id,
+                                name=f"script-edit-{editor_rounds}")
+                continue
         if not errs or attempts >= int(s.get("script.max_attempts", 3)) + 1:
             break
         log(f"script: {len(errs)} problem(s), sending them back", story.name)
@@ -237,8 +286,11 @@ def do_script(story: Story, log: Logger) -> dict:
     if errs:
         raise StageFailed("script not valid: " + "; ".join(errs[:4]))
     spoken = " ".join(g["text"] for g in sc["segments"])
-    return {"words": len(spoken.split()), "segments": len(sc["segments"]), "spoken_s": round(dur, 1),
-            "fix_rounds": attempts - 1, "warnings": warns}
+    out = {"words": len(spoken.split()), "segments": len(sc["segments"]), "spoken_s": round(dur, 1),
+           "fix_rounds": attempts - 1, "close": bf.get("close_type"), "warnings": warns}
+    if verdict:
+        out.update(editor_ok=verdict["ok"], editor_rounds=editor_rounds, editor_scores=verdict.get("scores"))
+    return out
 
 
 def do_render(story: Story, log: Logger, engine: str | None = None) -> dict:
@@ -311,7 +363,14 @@ def export_story(story: Story) -> Path | None:
         return None
     run = read_json(story.run_dir / "run.json", {}) or {}
     date = str(run.get("created", ""))[:10] or datetime.now().strftime("%Y-%m-%d")
-    dest = s.path("exports") / story_theme(story.spec) / f"{date}_{story.name.split('_', 1)[-1]}"
+    folder = f"{date}_{story.name.split('_', 1)[-1]}"
+    # a reel voiced by the fallback engine (e.g. Sarvam out of credits) is not ready to post
+    fallback = bool((read_json(story.p("audio", "words.json"), {}) or {}).get("fallback_from"))
+    root = s.path("exports") / ("_needs_revoice" if fallback else "")
+    dest = root / story_theme(story.spec) / folder
+    for old in s.path("exports").glob(f"**/{folder}"):
+        if old.resolve() != dest.resolve():  # one copy per story: drop copies under another theme or status
+            _sh.rmtree(old, ignore_errors=True)
     dest.mkdir(parents=True, exist_ok=True)
     for src, name in ((reel, "reel.mp4"), (story.p("render", "cover.jpg"), "cover.jpg"),
                       (story.p("render", "credits.txt"), "credits.txt"), (story.p("render", "captions.srt"), "captions.srt"),

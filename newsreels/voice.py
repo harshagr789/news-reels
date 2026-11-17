@@ -251,15 +251,19 @@ def segment_word_times(script: dict, parts: list[Path], windows: list[tuple[floa
                 except Exception:  # noqa: BLE001
                     bounds = []
         heard = " ".join(b["text"] for b in bounds)
+        stt = sarvam_heard(p) if load_settings().get("voice.check_stt", "sarvam") == "sarvam" else None
+        if stt is not None:
+            heard = stt  # Sarvam's Indian-English recogniser judges pronunciation; Whisper only times words
         heard_all.append(heard)
-        heard_words = [norm(b["text"]) for b in bounds]
+        heard_words = [norm(w) for w in heard.split()] if stt is not None else [norm(b["text"]) for b in bounds]
+        heard_words += [a + b for a, b in zip(heard_words, heard_words[1:])]  # "Chat GPT" == "ChatGPT"
         heard_ok = {norm(k): [norm(x) for x in (v or [])] for k, v in (load_settings().get("voice.heard_ok") or {}).items()}
         for t in seg:
             nt = norm(t["text"])
             base = re.sub(r"s$", "", nt) if nt not in heard_ok else nt
             if any(alt and alt in hw for alt in heard_ok.get(nt, heard_ok.get(base, [])) for hw in heard_words):
                 continue  # a name the recogniser writes differently although it is said right
-            if bounds and len(nt) >= 3 and nt.isalpha() and nt not in NUMBER_WORDS:
+            if heard_words and len(nt) >= 3 and nt.isalpha() and nt not in NUMBER_WORDS:
                 best = max((difflib.SequenceMatcher(None, nt, hw).ratio() for hw in heard_words if hw), default=0)
                 if best < 0.6:  # near-misses ("Skyroot" ~ "Skyroad") are recognition noise, not the voice
                     flags.append(t["text"].strip(".,!?;:"))
@@ -268,6 +272,30 @@ def segment_word_times(script: dict, parts: list[Path], windows: list[tuple[floa
             w["start"], w["end"] = round(w["start"] + st, 3), round(w["end"] + st, 3)
         out += ws
     return out, method, heard_all, flags
+
+
+def sarvam_heard(audio: Path) -> str | None:
+    """Transcript from Sarvam's speech-to-text (saarika, trained on Indian English), cached next to the audio.
+    Used to judge pronunciation: Whisper small.en mishears Indian names that the voice said correctly."""
+    cache = audio.with_suffix(".stt.txt")
+    if cache.exists() and cache.stat().st_mtime >= audio.stat().st_mtime:
+        return cache.read_text(encoding="utf-8")
+    key = _sarvam_key()
+    if not key:
+        return None
+    import requests
+    s = load_settings()
+    try:
+        r = requests.post("https://api.sarvam.ai/speech-to-text", headers={"api-subscription-key": key},
+                          files={"file": (audio.name, audio.read_bytes(), "audio/wav")},
+                          data={"model": s.get("voice.stt_model", "saarika:v2.5"), "language_code": "en-IN"},
+                          timeout=60)
+        r.raise_for_status()
+        text = str(r.json().get("transcript", ""))
+    except Exception:  # noqa: BLE001
+        return None
+    cache.write_text(text, encoding="utf-8")
+    return text
 
 
 _whisper_lock = threading.Lock()
@@ -373,7 +401,9 @@ def fix_names(names: list[str], theme: str | None) -> dict[str, str]:
                 p = Path(td) / f"{abs(hash(cand))}.wav"
                 try:
                     p.write_bytes(_sarvam_request(f"Next, {cand} spoke today.", cfg, key))
-                    heard = [norm(w["text"]) for w in whisper_words(p)]
+                    stt = sarvam_heard(p)
+                    heard = [norm(w) for w in stt.split()] if stt is not None else \
+                        [norm(w["text"]) for w in whisper_words(p)]
                 except Exception:  # noqa: BLE001
                     continue
                 mid = "".join(heard[1:-2]) if len(heard) > 3 else "".join(heard)
