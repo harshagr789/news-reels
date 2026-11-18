@@ -58,7 +58,7 @@ script.json:
     {"role": "beat",  "text": "Why it matters to you.", "onscreen": "...", "facts": ["F5"], "media": ["m02"]},
     {"role": "outro", "text": "The ending (brief.close_type).", "onscreen": "...", "facts": ["F3"], "media": ["m04"]}
   ],
-  "caption": "Line 1: a hook variant. Line 2: the context or nuance the reel had no time for. Line 3: the next date or a question.\n\nSources: ...",
+  "caption": "Line 1: a hook variant. Line 2: the context or nuance the reel had no time for. Line 3: the next date or a question.",
   "hashtags": ["#NewsBuddy", "#IndiaNews", "..."]
 }
 ```
@@ -176,8 +176,9 @@ Keep the ending one or two short sentences. Don't jam an unrelated fact before a
   - line 1: a hook variant, not the headline;
   - line 2: the context or nuance the reel had no time for (e.g. "Bail is not acquittal; appeals are
     pending.");
-  - line 3: the next date or a question;
-  - then a blank line and "Sources: outlet, outlet".
+  - line 3: the next date or a question.
+
+  No "Sources:" line and no outlet list: the caption is for viewers, and the sources stay in the dossier.
 - **hashtags**: 5-8 in CamelCase:
   - #NewsBuddy;
   - 1 India or broad tag (#IndiaNews, #Cricket, #TechNews);

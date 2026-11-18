@@ -1,0 +1,57 @@
+# Famous people and companies for clip reels (python -m newsreels clip scan | auto).
+# Only their OFFICIAL channels are listed here: reels made from these are credited "<channel> via YouTube" and
+# marked as official in credits.txt. Anything else is flagged "rights not verified" by the QC step.
+#
+#   name:      who the reel is about (passed to the clip editor and to whisper for spelling)
+#   channels:  official YouTube channel URLs (the newest uploads are scanned)
+#   match:     optional: only videos whose title contains one of these words (a person on a company channel)
+#
+# A video is credited to the FIRST target that accepts it, so people (with `match`) come before their company.
+
+targets:
+  # people (on their company's channel)
+  - name: Jensen Huang
+    channels: [https://www.youtube.com/@NVIDIA]
+    match: [Jensen, Huang, GTC keynote, Computex keynote]
+  - name: Sam Altman
+    channels: [https://www.youtube.com/@OpenAI]
+    match: [Sam Altman, Altman]
+  - name: Satya Nadella
+    channels: [https://www.youtube.com/@Microsoft]
+    match: [Satya, Nadella]
+  - name: Sundar Pichai
+    channels: [https://www.youtube.com/@Google]
+    match: [Sundar, Pichai]
+  - name: Elon Musk
+    channels: [https://www.youtube.com/@tesla, https://www.youtube.com/@SpaceX]
+    match: [Elon, Musk]
+  - name: Mark Zuckerberg
+    channels: [https://www.youtube.com/@Meta]
+    match: [Zuckerberg]
+  # companies (anything else they post)
+  - name: NVIDIA
+    channels: [https://www.youtube.com/@NVIDIA]
+  - name: OpenAI
+    channels: [https://www.youtube.com/@OpenAI]
+  - name: Google DeepMind
+    channels: [https://www.youtube.com/@googledeepmind]
+  - name: Anthropic
+    channels: [https://www.youtube.com/@anthropic-ai]
+  - name: SpaceX
+    channels: [https://www.youtube.com/@SpaceX]
+  - name: Tesla
+    channels: [https://www.youtube.com/@tesla]
+  # long-form interviews and talks with famous founders/CEOs (the shows' own channels; the clip editor names the
+  # speaker). Company channels mostly post short promos, so these supply most of the speaking clips.
+  - name: Y Combinator
+    channels: [https://www.youtube.com/@ycombinator]
+  - name: Sequoia Capital
+    channels: [https://www.youtube.com/@sequoiacapital]
+  - name: a16z
+    channels: [https://www.youtube.com/@a16z]
+  - name: Lex Fridman Podcast
+    channels: [https://www.youtube.com/@lexfridman]
+  - name: Dwarkesh Podcast
+    channels: [https://www.youtube.com/@DwarkeshPatel]
+  - name: Stripe
+    channels: [https://www.youtube.com/@StripeDev]

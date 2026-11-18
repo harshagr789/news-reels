@@ -354,6 +354,13 @@ def process_story(story: Story, log: Logger, sems: dict, start: str = "research"
             log(f"exported -> {dest}", story.name)
 
 
+def viewer_caption(caption: str, hashtags: list[str]) -> str:
+    """The post caption: the script's caption without any 'Sources:' part, then the hashtags."""
+    import re as _re
+    text = _re.sub(r"\s*\bsources?\s*:.*$", "", caption or "", flags=_re.I | _re.S)  # "Sources: ..." to the end
+    return (text.strip() + "\n\n" + " ".join(hashtags or [])).strip()
+
+
 def export_story(story: Story) -> Path | None:
     """Copy a finished reel to exports/<theme>/<date>_<story>/ (reel, cover, caption, credits, srt, qc)."""
     import shutil as _sh
@@ -378,7 +385,7 @@ def export_story(story: Story) -> Path | None:
         if src.exists():
             _sh.copy2(src, dest / name)
     sc = read_json(story.p("script.json"), {}) or {}
-    (dest / "caption.txt").write_text((sc.get("caption", "") + "\n\n" + " ".join(sc.get("hashtags", []))).strip(),
+    (dest / "caption.txt").write_text(viewer_caption(sc.get("caption", ""), sc.get("hashtags", [])),
                                       encoding="utf-8")
     return dest
 

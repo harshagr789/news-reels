@@ -8,6 +8,7 @@
   status [<run folder>]
   doctor                               check the tools this pipeline needs
   voices [--speakers a,b] [--text ...] render Sarvam voice samples to pick a speaker
+  clip make <url|file> | redo | scan | auto   clip reels: a real video moment + headline + subtitles (newsreels/clips.py)
 Stages: research, media, script, voice, timeline, render, qc
 """
 from __future__ import annotations
@@ -202,6 +203,8 @@ def main(argv=None):
                                      "for your home loan, and what the RBI could do next.")
     p.add_argument("--out", default="runs/_voices")
     p.set_defaults(fn=cmd_voices)
+    from .clips import add_cli as add_clip_cli
+    add_clip_cli(sp)
     a = ap.parse_args(argv)
     a.fn(a)
 

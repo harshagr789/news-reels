@@ -199,10 +199,63 @@ copyrighted; they are used as research input only and `runs/` is git-ignored.
 | script style, length | `.github/skills/reel-scriptwriter/SKILL.md`, `script.*` |
 | voice | `voice.*` |
 | look of the reel | `remotion/src/NewsReel.tsx`, `brand.*` |
+| clip reels: moment choice, headline style | `.github/skills/clip-editor/SKILL.md`, `clips.*`, `config/clip_targets.yaml` |
+| clip reels: look | `remotion/src/ClipReel.tsx` |
 | parallelism | `concurrency.*` |
 
 Possible next optimisations: draft the script while media is being collected (only shot binding needs
 the media), cache searches across stories, background music with ducking, publish via social-autopost.
+
+## Clip reels (a real video moment + headline + subtitles)
+
+A second reel format, modelled on news outlets' Instagram reels (e.g. The Washington Post): a real moment
+from a video of a famous person or company, with its **original sound** (no voiceover, no music). A large
+serif headline and a source/date tag sit on the footage for the first ~3.5 s, then only sentence subtitles
+remain. Code: `newsreels/clips.py`; template: `remotion/src/ClipReel.tsx` (own entry `src/clip.ts`).
+
+```powershell
+# one video: the clip-editor agent picks the best 12-36 s moment (Instagram's API takes reels up to ~40 s) and writes the headline + post caption
+.\.venv\Scripts\python.exe -m newsreels clip make "https://www.youtube.com/watch?v=..." --target "Jensen Huang"
+# your own range and headline (no agent); also works with a local video file (--channel for the credit)
+.\.venv\Scripts\python.exe -m newsreels clip make <url|file> --start 812 --end 851 --headline "..." --kicker KEYNOTE
+# newest videos on the official channels in config/clip_targets.yaml, then make reels from the best ones
+.\.venv\Scripts\python.exe -m newsreels clip scan --days 3
+.\.venv\Scripts\python.exe -m newsreels clip auto --n 2 [--inbox] [--account politics]
+# re-run a clip from a stage (e.g. another layout or headline)
+.\.venv\Scripts\python.exe -m newsreels clip redo <clip folder> --from frame --layout contain
+```
+
+Stages (folder `runs/clips/<date>_<slug>/`):
+
+1. **transcript**: YouTube's own captions (word times, `>>` speaker turns) via news-media-agent's yt-dlp
+   setup (`newsreels/ytdl_helper.py`, run with `paths.media_python`); when there are none or YouTube
+   rate-limits them (HTTP 429), a fast whisper pass over the audio (~10x real time on CPU).
+2. **moment**: the `clip-editor` agent (`.github/skills/clip-editor/SKILL.md`) reads `transcript.txt` and writes
+   `moment.json` (start/end, headline, kicker, quote, caption, hashtags). The program checks it: length,
+   quotes in the headline must be word for word in the passage, no hype words; the edges are moved to sentence
+   boundaries automatically; other problems go back to the agent (`clips.fix_rounds`).
+3. **cut**: downloads only the passage (+6 s margin; retried, then whole-video download if YouTube throttles),
+   transcribes it with whisper, lines it up with the transcript at both ends and widens it to the sentence
+   edges whisper hears (no clipped words, no stray next sentence, never past 40 s), trims it exactly and
+   normalises the loudness to -14 LUFS (`public/clip.mp4`). Subtitle words take YouTube's spelling where
+   whisper misheard one word; names from the title and from the editor's headline/caption are respelled
+   (`AlphaGenome`, `OpenAI`, `Anthropic`).
+4. **frame**: faces every 0.2 s; per camera shot the speaker is the face group with the most area nearby in
+   time (false detections on hands or plants lose) → a steady 9:16 crop that keeps the face inside and jumps
+   only on cuts. Shots without the speaker (charts, slides, wide shots, B-roll) show the whole frame over a
+   blurred copy with subtitles under it; layouts never flip faster than every 2 s. The headline goes where
+   the face is not. Sentence subtitles (≤2 lines) start when the headline goes.
+5. **render** (Remotion, 1080x1920 30 fps) + cover (the first frame under the headline with the speaker on
+   screen), **qc** (size, duration ≤ 40 s for Instagram, audio, loudness, rights, mid-sentence ending,
+   one-word subtitles, silent stretches, layout switching) with a contact sheet `render/sheet.jpg`,
+   **export** to `exports/clips/<folder>/` (`reel.mp4`, `cover.jpg`, `caption.txt`, `credits.txt`,
+   `captions.srt`). `--inbox` also drops `video.mp4` + `caption.txt` + `post.yaml` (Instagram cover frame)
+   into SocialInbox for social-autopost.
+
+Settings: optional `clips:` block in `config/settings.yaml` (defaults in `clips.DEFAULTS`: `min_s`, `max_s`,
+`headline_s`, `layout`, `captions_during_headline`, `credit_after_headline`, `scan_*`, ...).
+**Rights**: only channels listed in `config/clip_targets.yaml` count as official; anything else (and every
+local file) gets a QC warning and `Rights: NOT VERIFIED` in `credits.txt`. Check before posting.
 
 ## Tests
 

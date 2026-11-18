@@ -192,3 +192,10 @@ def test_spoken_rules_endings_and_plan():
     assert "no question" in outro("Will she win?", close_type="next") and outro("Hearing on Dec 9.", close_type="next") == ""
     assert "no question" in outro("Who is right?", sensitive=True)
     assert plan_problems(PLAN) == [] and "plan" in plan_problems(None)[0]
+
+
+def test_viewer_caption_drops_sources():
+    from newsreels.pipeline import viewer_caption
+    cap = "India ended the streak.\nWire sources expect more.\n\nSources: Reuters, The Hindu"
+    assert viewer_caption(cap, ["#NewsBuddy"]) == "India ended the streak.\nWire sources expect more.\n\n#NewsBuddy"
+    assert viewer_caption("One line. Source: ANI", []) == "One line."

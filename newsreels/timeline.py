@@ -270,7 +270,8 @@ def build_timeline(story: Story) -> dict:
                    "volume": float(s.get("audio.music_volume", 0.16)), "duck": float(s.get("audio.music_duck", 0.06))}
                   if audio.get("music") else None),
         "sfx": [{**x, "at": round(x["at"], 3), "volume": round(x["volume"] * sfx_scale, 3)} for x in sfx if x["at"] >= 0],
-        "sourcesLine": "Sources: " + ", ".join(outlets[:3]) if outlets else "",
+        "sourcesLine": ("Sources: " + ", ".join(outlets[:3]) if outlets and s.get("render.sources_on_screen", False)
+                        else ""),
         "warnings": warnings,
     }
     write_json(story.p("timeline.json"), tl)

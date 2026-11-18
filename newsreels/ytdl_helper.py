@@ -5,6 +5,7 @@ setup (JavaScript runtime, solver, cookie retry) is reused. Prints one JSON obje
   python ytdl_helper.py <dir> subs <url> <out.json3>
   python ytdl_helper.py <dir> cut <url> <start> <end> <dest dir> <stem>
   python ytdl_helper.py <dir> audio <url> <dest stem>
+  python ytdl_helper.py <dir> video <url> <dest stem>      whole video (fallback when a range cut fails)
   python ytdl_helper.py <dir> latest <channel url> <n>
 """
 from __future__ import annotations
@@ -44,11 +45,29 @@ def _subs(sources, url, out):
 
 
 def _audio(sources, url, stem):
-    opts = {"format": "bestaudio[ext=m4a]/bestaudio/b", "outtmpl": str(stem) + ".%(ext)s"}
+    """Audio for transcription. YouTube sometimes refuses audio-only formats (HTTP 403), so fall back to a
+    small video file with sound, then to a merged download."""
+    last = None
+    for fmt in ("bestaudio[ext=m4a]/bestaudio", "18/b[height<=360]/b", sources._format(True, 360)):
+        opts = {"format": fmt, "outtmpl": str(stem) + ".%(ext)s", "merge_output_format": "mp4"}
+        try:
+            with sources._ydl(opts, cookies=False) as ydl:
+                ydl.extract_info(url, download=True)
+        except Exception as e:  # noqa: BLE001
+            last = e
+            continue
+        hits = [h for h in Path(stem).parent.glob(Path(stem).name + ".*") if h.suffix not in (".part", ".ytdl")]
+        if hits:
+            return {"audio": str(hits[0])}
+    raise RuntimeError(f"no downloadable audio: {str(last).splitlines()[0][:200] if last else 'no file'}")
+
+
+def _video(sources, url, stem):
+    opts = {"format": sources._format(True, 1080), "outtmpl": str(stem) + ".%(ext)s", "merge_output_format": "mp4"}
     with sources._ydl(opts, cookies=False) as ydl:
         ydl.extract_info(url, download=True)
     hits = [h for h in Path(stem).parent.glob(Path(stem).name + ".*") if h.suffix not in (".part", ".ytdl")]
-    return {"audio": str(hits[0]) if hits else None}
+    return {"file": str(hits[0]) if hits else None}
 
 
 def _latest(sources, channel, n):
@@ -81,6 +100,8 @@ def main(argv):
         res = {"file": str(cut[0][0]) if cut else None}
     elif job == "audio":
         res = _audio(sources, rest[0], rest[1])
+    elif job == "video":
+        res = _video(sources, rest[0], rest[1])
     elif job == "latest":
         res = _latest(sources, rest[0], int(rest[1]))
     else:
