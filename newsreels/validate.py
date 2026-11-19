@@ -27,11 +27,21 @@ def check_stories(run_dir: Path, need: int) -> tuple[list[str], list[str], dict 
     errs, warns = [], []
     seen = seen_urls(run_dir)
     titles = set()
+    min_interest = int(load_settings().get("scout.min_interest", 3))
     for i, s in enumerate(data["stories"], 1):
         tag = f"story {i}"
         for k in ("title", "angle", "query"):
             if not str(s.get(k, "")).strip():
                 errs.append(f"{tag}: '{k}' is empty")
+        if len(words(str(s.get("why_care", "")))) < 6:
+            errs.append(f"{tag}: 'why_care' needs one full sentence: who is affected, or why our viewers would "
+                        "want to know this")
+        interest = s.get("interest")
+        if not isinstance(interest, int) or not 1 <= interest <= 5:
+            errs.append(f"{tag}: 'interest' must be a whole number from 1 to 5")
+        elif i <= need and interest < min_interest:
+            errs.append(f"{tag}: interest {interest} is below {min_interest}; replace it with a story more viewers "
+                        "care about, or rank it as a reserve")
         t = re.sub(r"\W+", " ", str(s.get("title", "")).lower()).strip()
         if t in titles:
             errs.append(f"{tag}: duplicate title")
@@ -46,8 +56,8 @@ def check_stories(run_dir: Path, need: int) -> tuple[list[str], list[str], dict 
             errs.append(f"{tag}: query needs at least one word of 3+ letters")
         if s.get("theme") and str(s["theme"]).lower() not in THEMES:
             errs.append(f"{tag}: theme must be one of {list(THEMES)}")
-    if len(data["stories"]) < need:
-        errs.append(f"need at least {need} stories, got {len(data['stories'])}")
+    if len(data["stories"]) < need:  # better fewer reels than padding with stories nobody wants
+        warns.append(f"only {len(data['stories'])} stories for {need} reels")
     return errs, warns, data
 
 
@@ -167,6 +177,7 @@ def check_script(story: Story, media_ids: set[str], bf: dict | None = None) -> t
     info = media_ids if isinstance(media_ids, dict) else {m: {} for m in media_ids}
     prev_media = None
     n_stats = 0
+    attributed: set[str] = set()  # sources the narration has already credited; credit each one once, not every line
     for i, g in enumerate(segs, 1):
         tag = f"segment {i} ({g.get('role')})"
         text = str(g.get("text", "")).strip()
@@ -197,10 +208,14 @@ def check_script(story: Story, media_ids: set[str], bf: dict | None = None) -> t
                         "'about'... and show the exact figure on screen)")
         if bad := sorted(all_numbers(on) - fact_nums):
             errs.append(f"{tag}: onscreen number(s) {bad} must match its cited facts exactly")
-        if any(facts.get(f, {}).get("status") in ("single", "disputed") for f in cited):
-            if not ATTRIBUTION.search(text) and not any(o and o in text.lower() for o in outlets):
-                errs.append(f"{tag}: cites a single-source or disputed fact; attribute it in the narration "
-                            "(\"according to Reuters\", \"officials say\")")
+        weak = [f for f in cited if facts.get(f, {}).get("status") in ("single", "disputed")]
+        weak_srcs = {src for f in weak for src in facts[f].get("sources") or []}
+        if ATTRIBUTION.search(text) or any(o and o in text.lower() for o in outlets):
+            attributed |= {src for f in cited if f in facts for src in facts[f].get("sources") or []}
+        elif weak and not (weak_srcs and weak_srcs <= attributed):
+            errs.append(f"{tag}: cites a single-source or disputed fact; attribute it once in the narration "
+                        "(\"according to Reuters\", \"officials say\"); later lines from the same source need "
+                        "no repeat")
         stat = g.get("stat")
         if stat:
             n_stats += 1
@@ -260,7 +275,9 @@ JUST_TIME = re.compile(r"\bjust\b(?!\s+(?:under|over|about|a\b|an\b|one\b|two\b|
 INITIALS = re.compile(r"\b[A-Z][A-Z0-9]{1,5}s?\b")
 SPOKEN_SCORE = re.compile(r"\b\d+\s*[-/\u2013]\s*\d+\b")
 STOP_STARTS = {"the", "a", "an", "and", "but", "so", "now", "it", "this", "that"}
-BAD_OPENERS = re.compile(r"^\s*(?:(?:\S+\s+){0,3}just\b|in an?\b|breaking\b|big news\b)", re.I)
+BAD_OPENERS = re.compile(r"^\s*(?:in an?\b|breaking\b|big news\b)", re.I)
+GENERIC_CLOSE = re.compile(r"\b(what do you think|what are your thoughts|your thoughts|what's your take|"
+                           r"let us know|comment below|tell us in the comments|what would you want)\b", re.I)
 
 
 def allowed_initials() -> set[str]:
@@ -303,8 +320,7 @@ def spoken_problems(text: str, fact_text: str, bf: dict, role: str | None, allow
         errs.append(f"'{m.group()}' is read badly aloud; say it in words ('three-one', '252 for 8'); "
                     "keep the digits on screen")
     if role == "hook" and BAD_OPENERS.search(text):
-        errs.append("the hook opens like a headline ('X just ...', 'In a ...'); open on the angle: a streak, a "
-                    "conflict, a change for the viewer, a surprising number")
+        errs.append("the hook opens like a wire alert ('In a ...', 'Breaking'); say what happened, in plain words")
     if role == "hook":
         first = " ".join(w.lower() for w in words(text)[:2])
         if any(" ".join(w.lower() for w in words(h)[:2]) == first for h in bf.get("recent_hooks", [])):
@@ -314,31 +330,34 @@ def spoken_problems(text: str, fact_text: str, bf: dict, role: str | None, allow
 
 def plan_problems(plan) -> list[str]:
     if not isinstance(plan, dict):
-        return ["add a 'plan' object: angle, viewer_stake, 3 scored hooks, skipped (see Step 1)"]
+        return ["add a 'plan' object: what_happened, why_it_matters, context, 3 hooks, skipped (see Step 1)"]
     errs = []
-    if len(words(str(plan.get("angle", "")))) < 5:
-        errs.append("plan.angle must be one full sentence: the most surprising or consequential thing")
-    if not str(plan.get("viewer_stake", "")).strip():
-        errs.append("plan.viewer_stake is empty (cite a fact id, or write 'none')")
+    if len(words(str(plan.get("what_happened") or plan.get("angle") or ""))) < 5:
+        errs.append("plan.what_happened must be one plain sentence: who did what, or what changed")
+    stake = str(plan.get("why_it_matters") or plan.get("viewer_stake") or "").strip()
+    if len(words(stake)) < 4 or stake.lower().rstrip(".") == "none":
+        errs.append("plan.why_it_matters must say, in a sentence, what this means for people or why viewers "
+                    "will care (cite a fact id)")
     hooks = plan.get("hooks")
     if not isinstance(hooks, list) or len(hooks) < 3:
-        errs.append("plan.hooks needs 3 candidate hooks from different formulas, each scored stop/clear/true")
+        errs.append("plan.hooks needs 3 candidate hooks, each scored clear/interest/true")
     return errs
 
 
 def ending_problems(segs: list[dict], bf: dict) -> list[str]:
+    """The ending should land the story: what happens next, the takeaway, or a question that grows out of it.
+    No forced or generic questions."""
     if not segs or segs[-1].get("role") != "outro":
         return []
     text = str(segs[-1].get("text", "")).strip()
-    ct = bf.get("close_type", "question")
     errs = []
     if re.match(r"\s*should\b", text, re.I) or re.search(r"[.!?]\s+should\b", text, re.I):
         errs.append("outro: don't use a 'Should ...?' question (our page overuses it)")
-    if ct in ("question", "prediction") and not text.endswith("?") and not bf.get("sensitive"):
-        errs.append(f"outro: close_type is '{ct}', so end with a question")
-    if (ct == "next" or bf.get("sensitive")) and "?" in text:
-        errs.append("outro: close_type is 'next' (sensitive or legal story): end with the next date or step as a "
-                    "statement, no question")
+    if GENERIC_CLOSE.search(text):
+        errs.append("outro: no generic engagement question; end on what happens next, the takeaway, or a question "
+                    "that only makes sense for this story")
+    if bf.get("sensitive") and "?" in text:
+        errs.append("outro: sensitive story: end with the next date or step as a statement, no question")
     outro_start = " ".join(w.lower() for w in words(text)[:2])
     if outro_start and outro_start.split(" ")[0] not in STOP_STARTS and any(" ".join(w.lower() for w in words(o)[:2]) == outro_start
                            for o in bf.get("recent_outros", [])):

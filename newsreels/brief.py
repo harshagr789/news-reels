@@ -12,12 +12,12 @@ from .util import read_json
 
 SENSITIVE = re.compile(r"\b(rape[ds]?|gang-?rape|sexual (?:assault|abuse|violence)|molest\w*|murder\w*|killed|"
                        r"deaths?|dead|lynch\w*|riots?|communal|suicide|massacre|terror\w*|stampede|child abuse)\b", re.I)
-CLOSES = {
-    "sports": ["prediction", "question", "next", "twist", "prediction"],
-    "politics": ["next", "question", "twist", "next", "question"],
-    "other": ["question", "twist", "next", "question", "prediction"],
+CLOSES = {  # suggested endings (the writer may pick another that fits better); questions only now and then
+    "sports": ["next", "takeaway", "question", "next", "takeaway"],
+    "politics": ["next", "next", "takeaway", "next", "takeaway"],
+    "other": ["takeaway", "next", "takeaway", "question", "next"],
 }
-CLOSES.update({k: ["question", "twist", "question", "next", "prediction"] for k in ("ai", "tech", "finance")})
+CLOSES.update({k: ["takeaway", "next", "takeaway", "question", "next"] for k in ("ai", "tech", "finance")})
 
 
 def is_sensitive(story: Story) -> bool:

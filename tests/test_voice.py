@@ -34,6 +34,7 @@ def sarvam(monkeypatch):
 
     monkeypatch.setenv("SARVAM_API_KEY", "test-key")
     monkeypatch.setattr(voice.requests, "post", post)
+    monkeypatch.setattr(voice, "provider_order", lambda: ["sarvam", "edge", "sapi"])  # Sarvam as the narrator
 
     def no_whisper(_):
         raise RuntimeError("offline")
@@ -83,7 +84,8 @@ def test_missing_key_falls_back(tmp_path, monkeypatch):
     monkeypatch.setattr(voice, "_sarvam_key", lambda: "")
     with pytest.raises(voice.TTSError, match="SARVAM_API_KEY is not set"):
         voice.sarvam_segments(SCRIPT, tmp_path)
-    assert voice.provider_order()[:2] == ["sarvam", "edge"]
+    order = voice.provider_order()
+    assert set(order[:2]) == {"sarvam", "edge"} and order[-1] == "sapi"  # one provider backs up the other
 
 
 def test_respellings_only_change_tts_text():
@@ -126,9 +128,9 @@ def test_theme_picks_voice_and_pace(tmp_path, sarvam):
     write_json(d / "story.json", {"title": "India clinch T20 series", "theme": "sports"})
     write_json(d / "script.json", SCRIPT)
     res = voice.make_voice(Story(d))
-    sports = voice.sarvam_config("sports")
-    assert res["theme"] == "sports" and sports["speaker"] in res["voice"]
-    assert {c["speaker"] for c in sarvam} == {sports["speaker"]}
-    assert {c["pace"] for c in sarvam} == {sports["pace"]}
-    assert voice.sarvam_config("politics")["speaker"] != sports["speaker"]
-    assert voice.sarvam_config("other")["speaker"] == voice.sarvam_config()["speaker"]
+    narrator = voice.sarvam_config()
+    assert res["theme"] == "sports" and narrator["speaker"] in res["voice"]
+    assert {c["speaker"] for c in sarvam} == {narrator["speaker"]} and {c["pace"] for c in sarvam} == {narrator["pace"]}
+    # one narrator, at natural speed, for every theme
+    assert all(voice.sarvam_config(t) == narrator for t in ("sports", "politics", "ai", "finance", "other"))
+    assert narrator["pace"] == 1.0

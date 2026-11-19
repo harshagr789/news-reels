@@ -112,14 +112,20 @@ def test_script_gate(story):
     bad = json.loads(json.dumps(good))
     bad["segments"][0]["text"] = "Jio plans 2,000 satellites, twenty three of them soon."
     bad["segments"][1]["text"] = "Talks with ISRO began. " + filler
-    bad["segments"][3]["text"] = "That is all."
+    bad["segments"][3]["text"] = "What do you think?"
     bad["segments"][2]["media"] = "m09"
     write_json(story.p("script.json"), bad)
     errs = " ".join(check_script(story, {"m01", "m02"}, BF)[0])
     assert "['2000', '23']" in errs
-    assert "attribute it" in errs
-    assert "end with a question" in errs
+    assert "attribute it once" in errs
+    assert "generic engagement question" in errs
     assert "'m09'" in errs
+
+    # a source credited once covers later lines that use the same source
+    once = json.loads(json.dumps(good))
+    once["segments"][2] = seg("beat", "Talks with ISRO began on time. " + filler, ["F2"])
+    write_json(story.p("script.json"), once)
+    assert not [e for e in check_script(story, {"m01", "m02"}, BF)[0] if "attribute" in e]
 
 def test_script_rules_for_rounding_media_lists_hook_and_stats(story):
     from newsreels.validate import approximates
@@ -132,7 +138,7 @@ def test_script_rules_for_rounding_media_lists_hook_and_stats(story):
         {"id": "F1", "text": "Jio plans 1,600 satellites", "sources": ["a1", "a2"], "status": "confirmed"},
         {"id": "F2", "text": "Nifty Bank hit a record 62,422", "sources": ["a1", "a2"], "status": "confirmed"}]})
     media = {"m01": {"graphic": True}, "m02": {}, "m03": {}}
-    filler = "word " * 18
+    filler = "word " * 20
     seg = lambda role, text, facts, media, **kw: {"role": role, "text": text, "onscreen": "SHORT TEXT",  # noqa: E731
                                                  "facts": facts, "media": media, **kw}
     good = {"segments": [seg("hook", "Jio plans 1,600 satellites for India.", ["F1"], ["m02", "m01"]),
@@ -183,15 +189,17 @@ def test_spoken_rules_endings_and_plan():
     assert "'Hours later'" in j("Hours later, he quit.") and j("Hours later, he quit.", "hours later he quit") == ""
     assert "loaded word" in j("A tough ruling.") and "can't say ['CFO', 'ODI']" in j("The CFO saw the ODI.")
     assert j("The U19 side and the BJP.") == "" and "three-one" in j("India won 3-1.")
-    assert "headline" in j("The ICC just locked in its calendar.", role="hook")
+    assert "headline" not in j("The ICC just locked in its calendar.", role="hook", bf={**BF, "fresh": True})
+    assert "wire alert" in j("In a major move, the ICC locked in its calendar.", role="hook")
     assert "recent reel" in j("New Zealand had won 11 series.", bf={**BF, "recent_hooks": ["New Zealand lost."]},
                               role="hook")
     outro = lambda t, **kw: " ".join(ending_problems([{"role": "outro", "text": t}], {**BF, **kw}))  # noqa: E731
     assert "Should" in outro("Should courts listen?") and outro("Kohli or Gill: who leads?") == ""
-    assert "end with a question" in outro("Hearing on December 9.")
-    assert "no question" in outro("Will she win?", close_type="next") and outro("Hearing on Dec 9.", close_type="next") == ""
+    assert outro("The Supreme Court hears it on December 9.") == ""  # a statement ending is fine
+    assert "generic" in outro("What do you think? Let us know.")
     assert "no question" in outro("Who is right?", sensitive=True)
     assert plan_problems(PLAN) == [] and "plan" in plan_problems(None)[0]
+    assert "why_it_matters" in " ".join(plan_problems({**PLAN, "viewer_stake": "none"}))
 
 
 def test_viewer_caption_drops_sources():
@@ -199,3 +207,22 @@ def test_viewer_caption_drops_sources():
     cap = "India ended the streak.\nWire sources expect more.\n\nSources: Reuters, The Hindu"
     assert viewer_caption(cap, ["#NewsBuddy"]) == "India ended the streak.\nWire sources expect more.\n\n#NewsBuddy"
     assert viewer_caption("One line. Source: ANI", []) == "One line."
+
+
+def test_scout_needs_a_reason_to_care_and_enough_interest(tmp_path):
+    from newsreels.validate import check_stories
+    urls = ["https://www.reuters.com/x", "https://www.thehindu.com/y"]
+    (tmp_path / "_search").mkdir()
+    (tmp_path / "_search" / "seen.jsonl").write_text("".join(json.dumps({"url": u}) + "\n" for u in urls))
+    base = {"angle": "a", "query": "fuel prices", "seed_urls": urls, "theme": "finance",
+            "why_care": "Petrol and diesel get cheaper for every driver in India."}
+    stories = [{**base, "title": "Fuel prices cut", "interest": 5},
+               {**base, "title": "Bihar road report funded", "interest": 2},
+               {**base, "title": "No reason given", "why_care": "", "interest": 4}]
+    write_json(tmp_path / "_scout" / "stories.json", {"area": "x", "stories": stories})
+    errs, _, _ = check_stories(tmp_path, 3)
+    joined = " ".join(errs)
+    assert "story 2: interest 2 is below 3" in joined and "story 3: 'why_care'" in joined
+    assert not any(e.startswith("story 1") for e in errs)
+    errs, warns, _ = check_stories(tmp_path, 4)  # fewer stories than reels: a warning, never padding
+    assert "only 3 stories for 4 reels" in warns

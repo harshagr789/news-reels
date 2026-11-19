@@ -108,8 +108,18 @@ def scout(run_dir: Path, log: Logger, force: bool = False) -> list[Story]:
         raise StageFailed("scout produced no stories: " + "; ".join(errs))
     if errs:  # keep only the stories that pass on their own
         log(f"scout: still has problems, keeping valid stories only: {errs[:3]}")
+    min_interest = int(s.get("scout.min_interest", 3))
+    picked = []
+    for sp in data["stories"]:
+        score = sp.get("interest")
+        if isinstance(score, int) and score < min_interest:
+            log(f"scout: skipping '{sp.get('title')}' (interest {score} < {min_interest})")
+            continue
+        picked.append(sp)
+    if not picked:
+        raise StageFailed(f"scout found no story with interest >= {min_interest}")
     out = []
-    for i, sp in enumerate(data["stories"], 1):
+    for i, sp in enumerate(picked, 1):
         d = run_dir / "stories" / f"{i:02d}_{slug(sp['title'], 40)}"
         d.mkdir(parents=True, exist_ok=True)
         spec = {**sp, "rank": i, "area": run["area"], "since": run["since"]}
@@ -319,8 +329,10 @@ def process_story(story: Story, log: Logger, sems: dict, start: str = "research"
         "research": (lambda: do_research(story, log), [story.p("story.json")], [story.p("dossier.json")], ""),
         "media": (lambda: do_media(story, log), [story.p("dossier.json")], [story.p("media_index.json")], ""),
         "script": (lambda: do_script(story, log), [story.p("dossier.json"), story.p("media_index.json"),
-                                                   story.p("render", "review_feedback.txt")],
-                   [story.p("script.json")], ""),
+                                                   story.p("render", "review_feedback.txt"),
+                                                   ROOT / ".github" / "skills" / "reel-scriptwriter",
+                                                   ROOT / ".github" / "skills" / "reel-editor"],
+                   [story.p("script.json")], str(s.get("script"))),  # new writing rules mean a new script
         "voice": (lambda: voice.make_voice(story), [story.p("script.json")], [story.p("audio", "words.json")],
                   str(s.get("voice")) + story_theme(story.spec)),
         "timeline": (lambda: _timeline_summary(timeline.build_timeline(story)),

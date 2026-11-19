@@ -1,6 +1,6 @@
 ---
 name: reel-editor
-description: Senior news editor that fact-checks and scores a 20-25 second news reel script against its dossier before it is voiced, returning precise line edits.
+description: Senior news editor that fact-checks and scores a 22-30 second news reel script against its dossier before it is voiced, returning precise line edits.
 ---
 
 # Reel editor
@@ -43,13 +43,13 @@ segment cites (or any dossier fact). Mark it:
 
 | Item | What to check |
 |---|---|
-| `hook` | Does it stop the scroll in 1.5 s, and make sense with zero context? Not just a headline; it doesn't start "<Org> just"; it doesn't start like `brief.recent_hooks`. |
-| `clarity` | Could someone who never heard of the story follow it? Jargon explained; at most 4 numbers and 2 extra names. |
-| `stake` | Is there a so-what for an Indian viewer, or a strong human or conflict angle? |
-| `flow` | Is it built around one angle, not the dossier facts walked in order? No redundant lines. |
-| `spoken` | Does it sound like a person talking? Short sentences, no unexpanded initials, no "3-1" or "252/8" in the spoken text, no tongue-twisters. |
+| `hook` | Does it say plainly what happened (who did what, what changed) and make you want the rest? Leads with the news, not the source ("X happened, NASA says", not "NASA calculates X"); makes sense with zero context; not a riddle or a teaser; doesn't start like `brief.recent_hooks`. |
+| `clarity` | After one listen, could someone who never heard of the story say what happened, why it matters and what's next? Needed background given; jargon explained; at most 4 numbers and 2 extra names. |
+| `stake` | Is the consequence clear: for people, money, the country, the industry, or the team's season? |
+| `flow` | Does it follow news, then context, then why it matters, then what's next, with each sentence following from the last? Not a list of facts; no redundant lines; a source is credited once, not in every sentence. |
+| `spoken` | Does it sound like a person explaining the news to a friend? Full, connected sentences of natural length (not clipped fragments), right tense, no unexpanded initials, no "3-1" or "252/8", no tongue-twisters. |
 | `onscreen` | Does the text add to the voice (numbers, dates, meanings) rather than repeat it? |
-| `ending` | Does it match `brief.close_type`, and is it not an obvious yes/no or a repeat of `brief.recent_outros`? Sensitive stories: no opinion question. |
+| `ending` | Does it land: the next date or step, the takeaway, or a genuine story-specific question? Fail generic or forced questions ("What do you think?", "What would you want X to explain?"), obvious yes/no, and repeats of `brief.recent_outros`. Sensitive stories: no question. |
 | `balance` | Politics, courts and crime: the exact action, the next date, and the strongest balancing fact. Others: no editorialising. |
 
 ## Verdict

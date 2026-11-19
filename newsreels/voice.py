@@ -653,6 +653,10 @@ def make_voice(story: Story) -> dict:
                 ws, method, heard, flags = segment_word_times(script, parts, windows)
     elif timing[0] == "engine":
         ws, method = align(tokens, timing[1], dur), "engine"
+        try:  # what a recogniser hears, so QC and the reviewer can spot mispronounced names
+            heard = [" ".join(b["text"] for b in whisper_words(final))]
+        except Exception:  # noqa: BLE001 - timing still comes from the engine
+            heard = []
     else:
         ws, method = _even(tokens, dur), "estimated"
     data = {"audio": "audio/voiceover.wav", "duration": round(dur, 3), "provider": used, "voice": voice_id,
