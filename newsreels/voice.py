@@ -1,8 +1,9 @@
 """Step 4a/4b: narration with word timings. Caption text is always the script's own words; the TTS
 engine only supplies timing.
 
-Providers: `sarvam` (Bulbul via api.sarvam.ai; one request per script segment, word timing from an
-offline Vosk alignment), `edge` (Edge neural voices with engine word boundaries), `sapi` (offline)."""
+Providers: `kokoro` (open-source Kokoro model run locally; whole script in one take, word timing from
+Whisper), `sarvam` (Bulbul via api.sarvam.ai; one request per script segment, word timing from an
+offline alignment), `edge` (Edge neural voices with engine word boundaries), `sapi` (offline)."""
 from __future__ import annotations
 
 import asyncio
@@ -72,6 +73,47 @@ def _sapi(text: str, out_wav: Path) -> None:
           f"$s.SetOutputToWaveFile('{out_wav}'); $s.Speak([Console]::In.ReadToEnd()); $s.Dispose()")
     subprocess.run(["powershell", "-NoProfile", "-Command", ps], input=text, text=True, check=True,
                    capture_output=True)
+
+
+# ------------------------------------------------------------------ Kokoro (local, open-source)
+_kokoro_lock = threading.Lock()
+_kokoro_model = None
+
+
+def kokoro_config() -> dict:
+    cfg = {"model": "assets/tts/kokoro/kokoro-v1.0.onnx", "voices": "assets/tts/kokoro/voices-v1.0.bin",
+           "voice": "af_heart", "speed": 0.92, "lang": "en-us"}
+    cfg.update(load_settings().get("voice.kokoro", {}) or {})
+    return cfg
+
+
+def kokoro_wav(text: str, cache_dir: Path) -> Path:
+    """The whole narration in one take with Kokoro (runs locally, free). Cached by (settings, text), so the
+    script's length check and the voice stage synthesise it once."""
+    global _kokoro_model
+    from .config import ROOT
+    cfg = kokoro_config()
+    ident = json.dumps([cfg["model"], cfg["voice"], cfg["speed"], cfg["lang"], text], ensure_ascii=False)
+    p = cache_dir / f"kokoro_{hashlib.sha1(ident.encode()).hexdigest()[:16]}.wav"
+    if p.exists():
+        return p
+    try:
+        import soundfile as sf
+        from kokoro_onnx import Kokoro
+    except ImportError as e:
+        raise TTSError("Kokoro is not installed (pip install kokoro-onnx soundfile)") from e
+    model, voices = (Path(x) if Path(x).is_absolute() else ROOT / x for x in (cfg["model"], cfg["voices"]))
+    if not model.exists() or not voices.exists():
+        raise TTSError(f"Kokoro model files missing: {model} / {voices} (see assets/tts/kokoro/README.md)")
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    with _kokoro_lock:  # one model instance shared by the voice workers
+        if _kokoro_model is None:
+            _kokoro_model = Kokoro(str(model), str(voices))
+        samples, sr = _kokoro_model.create(text, voice=cfg["voice"], speed=float(cfg["speed"]), lang=cfg["lang"])
+    tmp = p.with_suffix(".part.wav")
+    sf.write(tmp, samples, sr)
+    os.replace(tmp, p)
+    return p
 
 
 # ------------------------------------------------------------------ Sarvam (Bulbul)
@@ -586,6 +628,8 @@ def measure(script: dict, cache_dir: Path | None = None, theme: str | None = Non
                     parts = sarvam_segments(script, cache_dir or Path(td), theme)
                     gap = float(sarvam_config(theme)["gap_s"])
                     return sum(ffprobe_duration(x) for x in parts) + gap * (len(parts) - 1)
+                if p == "kokoro":
+                    return ffprobe_duration(kokoro_wav(spoken_text(script), cache_dir or Path(td)))
                 if p == "edge":
                     out = Path(td) / "probe.mp3"
                     asyncio.run(_edge(spoken_text(script), *_edge_cfg(), out))
@@ -618,6 +662,14 @@ def make_voice(story: Story) -> dict:
                 windows = join_segments(parts, float(cfg["gap_s"]), raw)
                 timing = ("sarvam", parts, windows)
                 voice_id = f"{cfg['model']} / {cfg['speaker']} @ pace {cfg['pace']}"
+            elif p == "kokoro":
+                kc = kokoro_config()
+                raw = kokoro_wav(text, ad / "cache")
+                try:  # Kokoro gives no word timings; a recogniser times the script's words in the recording
+                    timing = ("engine", whisper_words(raw))
+                except Exception:  # noqa: BLE001
+                    timing = ("estimated",)
+                voice_id = f"kokoro / {kc['voice']} @ speed {kc['speed']}"
             elif p == "edge":
                 raw = ad / "voice_raw.mp3"
                 bounds = asyncio.run(_edge(text, *_edge_cfg(), raw))

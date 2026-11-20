@@ -69,9 +69,15 @@ voice:
   # One natural narrator for every reel, read in a single take at normal speed. Samples to compare:
   # runs/_voices/2026-11-20_natural/ (switch with edge.voice; Indian English: en-IN-NeerjaExpressiveNeural,
   # en-IN-NeerjaNeural, en-IN-PrabhatNeural; US/UK: en-US-AndrewMultilingualNeural, en-GB-RyanNeural ...)
-  provider: sarvam    # sarvam (Bulbul, needs SARVAM_API_KEY with credits) | edge (free Edge neural voices) | sapi
+  provider: kokoro    # kokoro (local open-source model, free) | sarvam (Bulbul, needs SARVAM_API_KEY with credits) | edge | sapi
   fallback: edge      # used when the provider fails (no key, no credits); null = only sapi
   loudness_lufs: -14
+  kokoro:             # https://github.com/thewh1teagle/kokoro-onnx; samples: runs/_voices/2026-11-20_kokoro/
+    model: assets/tts/kokoro/kokoro-v1.0.onnx
+    voices: assets/tts/kokoro/voices-v1.0.bin
+    voice: af_heart                 # also natural: am_michael (male), bm_george (British male), af_bella
+    speed: 0.92                     # ~165 words per minute
+    lang: en-us                     # en-gb for the b* voices
   sarvam:             # https://docs.sarvam.ai/api-reference/text-to-speech/convert
     model: bulbul:v4-flash          # Rs 1 per 1,000 chars; bulbul:v3 = Rs 3 (speakers: shubh, ritu, ...)
     speaker: shubh_en_narration     # one voice for every theme

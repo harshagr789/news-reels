@@ -11,3 +11,7 @@ remotion/out/
 *.egg-info/
 exports/
 config/pronunciations.learned.yaml
+
+# Kokoro voice model (download, see assets/tts/kokoro/README.md)
+assets/tts/kokoro/*.onnx
+assets/tts/kokoro/*.bin

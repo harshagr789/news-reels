@@ -85,7 +85,8 @@ def test_missing_key_falls_back(tmp_path, monkeypatch):
     with pytest.raises(voice.TTSError, match="SARVAM_API_KEY is not set"):
         voice.sarvam_segments(SCRIPT, tmp_path)
     order = voice.provider_order()
-    assert set(order[:2]) == {"sarvam", "edge"} and order[-1] == "sapi"  # one provider backs up the other
+    s = voice.load_settings()
+    assert order[:2] == [s.get("voice.provider"), s.get("voice.fallback")] and order[-1] == "sapi"
 
 
 def test_respellings_only_change_tts_text():
@@ -134,3 +135,36 @@ def test_theme_picks_voice_and_pace(tmp_path, sarvam):
     # one narrator, at natural speed, for every theme
     assert all(voice.sarvam_config(t) == narrator for t in ("sports", "politics", "ai", "finance", "other"))
     assert narrator["pace"] == 1.0
+
+
+def test_kokoro_reads_the_whole_script_in_one_take(tmp_path, monkeypatch):
+    import sys, types
+    import numpy as np
+    takes = []
+
+    class FakeKokoro:
+        def __init__(self, *a):
+            pass
+
+        def create(self, text, voice, speed, lang):
+            takes.append(text)
+            return np.zeros(int(24000 * 0.05 * len(text.split())), dtype="float32"), 24000
+
+    monkeypatch.setitem(sys.modules, "kokoro_onnx", types.SimpleNamespace(Kokoro=FakeKokoro))
+    monkeypatch.setattr(voice, "_kokoro_model", None)
+    monkeypatch.setattr(voice, "kokoro_config", lambda: {"model": str(tmp_path / "m.onnx"), "voices": str(tmp_path / "v.bin"),
+                                                         "voice": "af_heart", "speed": 0.92, "lang": "en-us"})
+    (tmp_path / "m.onnx").write_bytes(b"x"); (tmp_path / "v.bin").write_bytes(b"x")
+    monkeypatch.setattr(voice, "provider_order", lambda: ["kokoro", "edge", "sapi"])
+    monkeypatch.setattr(voice, "whisper_words", lambda p: [{"text": w, "start": i * 0.25, "end": i * 0.25 + 0.2}
+                                                            for i, w in enumerate(voice.spoken_text(SCRIPT).split())])
+    d = tmp_path / "run" / "stories" / "01_x"
+    write_json(d / "story.json", {"title": "x"})
+    write_json(d / "script.json", SCRIPT)
+    st = Story(d)
+    voice.measure(SCRIPT, st.p("audio", "cache"))
+    res = voice.make_voice(st)
+    assert len(takes) == 1 and takes[0] == voice.spoken_text(SCRIPT)  # one take, reused by the voice stage
+    assert res["provider"] == "kokoro" and "af_heart" in res["voice"] and res["timing"] == "engine"
+    ws = read_json(st.p("audio", "words.json"))["words"]
+    assert [w["seg"] for w in ws][-1] == 2 and all(a["start"] <= b["start"] for a, b in zip(ws, ws[1:]))
