@@ -69,8 +69,8 @@ voice:
   # One natural narrator for every reel, read in a single take at normal speed. Samples to compare:
   # runs/_voices/2026-11-20_natural/ (switch with edge.voice; Indian English: en-IN-NeerjaExpressiveNeural,
   # en-IN-NeerjaNeural, en-IN-PrabhatNeural; US/UK: en-US-AndrewMultilingualNeural, en-GB-RyanNeural ...)
-  provider: edge      # edge (free Edge neural voices, whole script in one take) | sarvam (Bulbul, needs credits) | sapi
-  fallback: sarvam    # used when the provider fails; null = only sapi
+  provider: sarvam    # sarvam (Bulbul, needs SARVAM_API_KEY with credits) | edge (free Edge neural voices) | sapi
+  fallback: edge      # used when the provider fails (no key, no credits); null = only sapi
   loudness_lufs: -14
   sarvam:             # https://docs.sarvam.ai/api-reference/text-to-speech/convert
     model: bulbul:v4-flash          # Rs 1 per 1,000 chars; bulbul:v3 = Rs 3 (speakers: shubh, ritu, ...)
