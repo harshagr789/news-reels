@@ -114,3 +114,26 @@ def test_one_item_filling_the_reel_and_thin_cards(tmp_path):
     assert "m2 is on screen for" in text
     assert "starts on m2" in text
     assert "needs 2-5 items" in text
+
+
+def test_picture_gates_in_the_director_check(tmp_path):
+    st = _story(tmp_path, step=2.0)
+    info = {"b1": {"kind": "image", "shot": "Apple Park exterior", "check": {"relevance": "generic", "category": "building"}},
+            "c1": {"kind": "clip", "shot": "iPhone 18 on stage", "check": {"relevance": "exact", "category": "product"}},
+            "p1": {"kind": "image", "shot": "iPad on a desk", "check": {"relevance": "related", "category": "product"}}}
+    write_json(st.p("video.json"), {"segments": [
+        {"onscreen": "24 Nov 2026", "shots": [{"media": "b1"}, {"media": "p1", "anchor": "iPad"}]},
+        {"onscreen": "Spring first", "shots": [{"media": "card"}, {"media": "p1", "anchor": "iPhone"}]}]})
+    errs, _, _ = video.check_video(st, info)
+    text = "\n".join(errs)
+    assert "opens on b1 (a building)" in text and "c1" in text     # a stronger opener exists
+    assert "only a date" in text                                    # hook headline = cover headline
+    assert "no video on screen although clips of the story exist (c1)" in text
+    assert "generic b-roll under a line that describes the event" in text
+
+
+def test_script_check_blocks_only_the_scriptwriters_picture_rules(tmp_path):
+    from newsreels.validate import SCRIPT_GATES
+    from newsreels import gates
+    found = [("distinct", "fix", "a"), ("hook", "fix", "b"), ("share", "fix", "c")]
+    assert gates.split(found, blocking=SCRIPT_GATES) == (["b"], ["a", "c"])

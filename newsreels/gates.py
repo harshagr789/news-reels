@@ -11,6 +11,8 @@ Every finding is (code, level, message). Levels:
 - "fix": the agent can fix it with items the index already has: an error for script/video (the agent re-plans),
   a warning in QC (a finished reel is not thrown away for it).
 - "warn": advice - nothing better exists, or the check is a heuristic: a warning everywhere.
+- "note": for the human only (a QC warning, never shown to the agents): e.g. one outlet's match footage filling
+  the reel when nobody else has footage - telling the director would only trade the match for stills.
 
 Media fields used (media_index.json): kind, graphic, faces, luma, origin, rights, credit/channel, source_url,
 published/days_after_event, generic, blocked, and the checker's `check` {relevance, category, problems}. Items
@@ -175,18 +177,21 @@ def names(text: str, person: str) -> bool:
     first, last = _name_keys(person)
     if len(last) < 4 and not first:
         return False
-    toks = [re.sub(r"['\u2019]s$", "", t.rstrip(".'-\u2019"))
-            for t in re.findall(r"[A-Za-z][A-Za-z'\u2019.-]*|[^\sA-Za-z]", str(text or ""))]
+    raw = re.findall(r"[A-Za-z][A-Za-z'\u2019.-]*|[^\sA-Za-z]", str(text or ""))
+    toks = [re.sub(r"['\u2019]s$", "", t.rstrip(".'-\u2019")) for t in raw]
     for i, t in enumerate(toks):
         if t.lower() != last.lower().rstrip("."):
             continue
         prev = toks[i - 1] if i else ""
         if not prev or not prev[:1].isupper() or (first and prev.lower() == first.lower()) or \
-                prev.lower().rstrip(".") in TITLES:
+                prev.lower().rstrip(".") in TITLES or prev.lower() in SENTENCE_STARTS or \
+                re.search(r"['\u2019]s$", raw[i - 1]):  # "India's Deepika"
             return True
     return False
 
 
+SENTENCE_STARTS = {"then", "but", "and", "so", "when", "after", "as", "while", "now", "later", "also", "with", "for",
+                   "meanwhile", "there", "here", "it", "that", "this", "the", "a", "an", "in", "on", "at", "by"}
 TITLES = {"pm", "cm", "mr", "mrs", "ms", "dr", "president", "minister", "chief", "captain", "coach", "ceo", "judge",
           "justice", "senator", "governor", "sir", "shri", "smt", "skipper", "chairman", "founder", "general"}
 
@@ -299,7 +304,7 @@ def evaluate(plan: list[dict], info: dict[str, dict], segs: list[dict], dossier:
             + (f" ({_ids(k for k in movers if k not in secs)})" if any(k not in secs for k in movers) else ""))
     unl = [k for k in used if not label(info[k])]
     if unl and any(label(m) for m in info.values()):
-        add("unlabelled", "warn", f"no checker label for {_ids(unl)}: relevance/category gates are guesses")
+        add("unlabelled", "note", f"no checker label for {_ids(unl)}: relevance/category gates are guesses")
 
     # -------- motion: a clip of the story exists but the reel is all stills
     if not any(info[k].get("kind") == "clip" for k in used):
@@ -390,7 +395,7 @@ def evaluate(plan: list[dict], info: dict[str, dict], segs: list[dict], dossier:
             others = [k for k, m in usable.items() if origin(m) == "official" or _source(m) != src]
             # blocking only when other sources have footage too: trading a match clip for stills is worse
             moving = [k for k in others if usable[k].get("kind") == "clip"]
-            add("source_share", "fix" if moving else "warn",
+            add("source_share", "fix" if moving else "note",
                 f"{t / dur:.0%} of the reel is pictures/footage from one outlet ({src}); keep it under "
                 f"{float(cfg('max_source_share')):.0%}" + (f" with {_ids(others, 3)}" if others else
                                                           " (no other source has material; fine for a one-off)"))
@@ -413,6 +418,8 @@ def split(findings: list[tuple[str, str, str]], blocking: set[str] | None = None
     when given); for QC only defects are."""
     errs, warns = [], []
     for code, level, msg in findings:
+        if level == "note" and not qc:
+            continue
         hard = level == "defect" or (level == "fix" and not qc and (blocking is None or code in blocking))
         (errs if hard else warns).append(msg)
     return errs, warns
@@ -540,14 +547,17 @@ def composition(plan: list[dict], info: dict[str, dict], dur: float) -> dict:
 # ------------------------------------------------------------------ cover
 def cover_pick(tl: dict, info: dict[str, dict], markets: bool = False) -> dict | None:
     """The shot whose frame makes the strongest cover: the event, a face or action, full frame; never a card,
-    logo, building or chart when anything better exists. {"shot": index, "at": seconds into the shot}."""
+    logo, building or chart when anything better exists. The opening shot (the director's deliberate choice, and
+    a still shows exactly what was planned) wins unless another shot is clearly stronger; a clip's frame is a
+    gamble (it may show the other team), so motion earns nothing here. {"shot": index, "at": seconds into it}."""
     best, key = None, None
     for j, sh in enumerate(tl.get("shots") or []):
         if sh.get("kind") == "card" or not sh.get("src"):
             continue
         m = info.get(sh.get("media")) or {}
-        k = strength(m, markets) + {"cover": 1.0, "stack": -0.5, "contain": -1.5}.get(sh.get("fit", "cover"), 0.0) \
-            + (0.5 if sh.get("seg") == 0 else 0.0) - (2.0 if sh.get("graphic") else 0.0)
+        k = strength(m, markets) - (0.5 if m.get("kind") == "clip" else 0.0) \
+            + {"cover": 1.0, "stack": -0.5, "contain": -1.5}.get(sh.get("fit", "cover"), 0.0) \
+            + (1.5 if j == 0 else 0.5 if sh.get("seg") == 0 else 0.0) - (2.0 if sh.get("graphic") else 0.0)
         if key is None or k > key + 1e-9:
             best, key = j, k
     if best is None:

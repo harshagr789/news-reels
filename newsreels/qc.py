@@ -202,7 +202,8 @@ LOGO = re.compile(r"\b(watermark\w*|channel bugs?|bug|broadcaster|corner logo|ch
                   r"clean(?:er)? (?:footage|version|feed)|without (?:a |the )?(?:logo|watermark))\b", re.I)
 COLLIDES = re.compile(r"\b(behind (?:the|our) (?:headline|caption|text)|compet\w+ with|fight\w* (?:the|our)|"
                       r"clash\w*|collid\w*|overlap\w*|obscur\w+ (?:the|our) (?:headline|caption|text)|"
-                      r"cover(?:s|ing)? (?:the|our) (?:headline|caption|text)|anchor|studio|full-screen)\b", re.I)
+                      r"cover(?:s|ing)? (?:the|our) (?:headline|caption|text)|move (?:the|our) (?:headline|caption|text)|"
+                      r"anchor|studio|full-screen)\b", re.I)
 LENGTH_WHAT = re.compile(r"\b(reel|video|narration|end card|runtime|run time|total length|overall)\b", re.I)
 LENGTH_HOW = re.compile(r"\b(exceed\w*|longer than|beyond|too long|requested|shorten\w*|trim\w*|\d+\s*-\s*\d+ ?"
                         r"seconds|within \d+)\b", re.I)
