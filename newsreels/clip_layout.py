@@ -105,15 +105,28 @@ def exact_cut_times(video: Path, cuts: set[int], fps: float, rate: int = 30) -> 
     if n < 2:
         return {}
     fr = np.frombuffer(raw[:n * 48 * 28], np.uint8).reshape(n, 28, 48).astype(np.int16)
-    diff = np.abs(fr[1:] - fr[:-1]).mean(axis=(1, 2))      # diff[k - 1]: change into frame k
+    return cut_frames(np.abs(fr[1:] - fr[:-1]).mean(axis=(1, 2)), cuts, fps, rate)
+
+
+def _last_frame(i: int, fps: float, rate: int) -> int:
+    """The `rate`-fps frame that ffmpeg's fps=`fps` filter keeps as sample i: the last input frame of the slot
+    centred on i/fps (at 5 from 30 fps: frame 6i + 2)."""
+    return int(math.ceil((i + 0.5) * rate / fps - 1e-9)) - 1
+
+
+def cut_frames(diff, cuts, fps: float, rate: int = 30) -> dict[int, float]:
+    """{sample: second of the cut}: the frame with the biggest change (diff[k - 1] = change into frame k) after
+    the frame shown as sample i - 1 and up to the frame shown as sample i."""
+    import numpy as np
+    n = len(diff) + 1
     out = {}
     for i in sorted(cuts):
-        lo = max(1, int(math.floor((i - 1) / fps * rate)))
-        hi = min(n - 1, int(math.ceil(i / fps * rate)) + 1)
+        lo = max(1, _last_frame(i - 1, fps, rate) + 1)
+        hi = min(n - 1, _last_frame(i, fps, rate))
         if hi < lo:
             continue
         k = lo + int(np.argmax(diff[lo - 1:hi]))
-        out[i] = round(max(k / rate, (i - 1) / fps + 0.01), 3)
+        out[i] = round(k / rate, 3)
     return out
 
 

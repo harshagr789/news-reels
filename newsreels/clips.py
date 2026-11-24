@@ -1094,7 +1094,7 @@ def track_from_samples(samples: list[list], cuts: set[int], fps: float, crop_w: 
                 cam += (v - cam) - math.copysign(deadzone, v - cam)
             t = (a + i) / fps
             if i == 0 and cut_times and a in cut_times:
-                t = min(t, float(cut_times[a]))
+                t = float(cut_times[a])
             c = round(min(hi, max(lo, cam)), 4)
             if i == 0 and keys:
                 keys.append([round(max(keys[-1][0], t - 0.001), 3), keys[-1][1]])
@@ -2221,10 +2221,9 @@ def stage_qc(d: Path) -> None:
             apply_visual_fixes(d, v)
             return
         hold += [f"visual: {x}" for x in v.get("blocking") or [] if isinstance(x, str)]
-        logo = str(v.get("other_logo") or "").strip()
-        if logo and c["kind"] == "url" and rights.get("status") not in ("official", "licensed"):
-            hold.append(f"rights: another source's logo on screen ({logo}) on a {info.get('channel')} upload - "
-                        "probably a re-upload; use the original")
+        why = logo_hold(v.get("other_logo"), info, c, rights)
+        if why:
+            hold.append(why)
     ok_rights = (c.get("overrides") or {}).get("rights_ok")
     if c["kind"] == "url" and rights.get("action") in ("review", "block") and not ok_rights:
         hold.append(f"rights: {rights.get('why')} - check before posting")
@@ -2237,6 +2236,30 @@ def stage_qc(d: Path) -> None:
         log(f"held for review: {'; '.join(hold)[:400]}", d)
     if issues:
         raise RuntimeError("qc failed: " + "; ".join(issues))
+
+
+def logo_hold(logo, info: dict, c: dict, rights: dict) -> str | None:
+    """The hold for another source's logo seen by the visual check on a non-official upload (a likely re-upload),
+    or None: no logo, an official channel, a person's --rights-ok, or the logo is the uploader's own."""
+    logo = str(logo or "").strip()
+    if not logo or c.get("kind") != "url" or rights.get("status") in ("official", "licensed") \
+            or (c.get("overrides") or {}).get("rights_ok"):
+        return None
+    norm = lambda x: re.sub(r"[^a-z0-9]", "", str(x or "").lower())   # noqa: E731
+    own = {norm(info.get("channel")), norm((info.get("handle") or "").lstrip("@"))} - {""}
+    if any(o in norm(logo) or norm(logo) in o for o in own):
+        return None
+    return (f"rights: another source's logo on screen ({logo}) on a {info.get('channel')} upload - probably a "
+            "re-upload; use the original (or --rights-ok)")
+
+
+def uploader_note(info: dict) -> str:
+    """For the visual check: who uploaded the video, so its own logo/bug is not taken for another source's."""
+    ch, handle = info.get("channel") or "", info.get("handle") or ""
+    if not ch and not handle:
+        return ""
+    return (f"Uploaded by: {ch}{f' ({handle})' if handle else ''} - this channel's own logo, bug or watermark is "
+            "NOT another source's logo (leave other_logo empty for it).\n")
 
 
 def visual_check(d: Path, dur: float) -> dict:
@@ -2258,6 +2281,7 @@ def visual_check(d: Path, dur: float) -> dict:
     brief = c.get("brief") or {}
     prompt = (skill_text("clip-visual-check") + "\n\n---\n"
               f"Reel: {dur:.1f} s. Sheet: render/visual.jpg ({n} frames, 8 per row). Cover: render/cover.jpg.\n"
+              + uploader_note(read_json(d / "source.json", {}) or {}) +
               f"Kicker: {m.get('kicker') or ''}\nHeadline: {m.get('headline')}\nFeatured speaker: {m.get('speaker')}"
               f"{' (' + brief['credential'] + ')' if brief.get('credential') else ''}\n"
               f"Names to check: {', '.join(list(m.get('verify') or []) + list(brief.get('verify') or [])) or 'none'}\n"
@@ -2580,8 +2604,8 @@ def scan(days: int | None = None, per: int | None = None, min_len: float | None 
                 if v["id"] in seen:
                     skip("already made")
                     continue
-                if not vlo <= float(v.get("duration") or 0) <= vhi:
-                    skip(f"shorter than {vlo:.0f} s or longer than {vhi:.0f} s")
+                if v.get("duration") and not vlo <= float(v["duration"]) <= vhi:   # Shorts are listed without
+                    skip(f"shorter than {vlo:.0f} s or longer than {vhi:.0f} s")      # one: checked after info
                     continue
                 words = [w.lower() for w in t.get("match") or []]
                 if words and not any(w in (v.get("title") or "").lower() for w in words):
@@ -2597,6 +2621,9 @@ def scan(days: int | None = None, per: int | None = None, min_len: float | None 
                     skip(f"older than {days} days")
                     if up:
                         old_from[key] = k
+                    continue
+                if not v.get("duration") and not vlo <= float(info.get("duration") or 0) <= vhi:
+                    skip(f"shorter than {vlo:.0f} s or longer than {vhi:.0f} s")
                     continue
                 if not (info.get("has_en_subs") or info.get("has_en_auto")) and info.get("duration", 0) > 3600:
                     skip("no captions and over an hour")
