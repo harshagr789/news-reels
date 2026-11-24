@@ -30,6 +30,7 @@ PROBLEMS = {  # problem -> blocks the item?
     "unrelated_ticker": False,  # a ticker/strap with other news is visible (crop or avoid)
     "heavy_overlay": False,     # big captions/graphics over the picture
     "low_quality": False,
+    "tiny_subject": False,      # wide shot: the subject is small and is lost in a 9:16 crop
     "file_label": False,        # labelled FILE/REPRESENTATIVE: usable only as context, never as the event
 }
 TEXT = ("yes", "no", "none")

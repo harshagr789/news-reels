@@ -71,7 +71,8 @@ VIDEO RULES:
 3. Prefer horizontal originals over templated news Shorts, and the original X post over a channel re-upload.
    Find X posts through `nr page-media` on the articles (embedded posts), then `nr video-info`/`nr clip`.
 4. Sports: short key moments tied to the story (the goal, the wicket, the celebration, the trophy), 6-12 s
-   each - never a highlight montage. Rights-holder and organiser highlights are allowed.
+   each - never a highlight montage. Rights-holder and organiser highlights are allowed. The reel is vertical
+   (9:16): prefer close-ups, replays and celebrations over wide broadcast shots where players are tiny.
    Creator/product videos cut to the presenter every few seconds: pick 3-6 s product-only windows, checked
    with `nr storyboard <url> --from a --to b --exact` (real frames of that window, not storyboard tiles).
    Clips that cut to a presenter, a studio or a split screen are rejected by the checker.
@@ -304,6 +305,12 @@ def assess(story: Story) -> tuple[list[str], list[str]]:
             asks.append(f"Add a photo or clip of {p} (at this event if possible, else a recent portrait), "
                         "identified by its caption or page, and name them in --shot.")
     labelled = [x for x in usable if x.get("check")]
+    static = [x for x in labelled if (x["check"] or {}).get("category") in ("building", "logo")]
+    if len(labelled) >= 4 and len(static) / len(labelled) > float(s.get("media.max_static_share", 0.5)):
+        problems.append(f"{len(static)} of {len(labelled)} usable items are buildings or logos.")
+        asks.append("Replace some buildings/logos with people and activity: " + (
+            "traders at screens, a dealing room, ticker boards, shoppers, a fuel pump, the product in hand"
+            if markets else "the people involved, the event itself, the product or place in use") + ".")
     if not markets and labelled and not any((x["check"] or {}).get("relevance") == "exact" for x in labelled):
         problems.append("Nothing shows the event itself (the checker rated no item an exact match).")
         asks.append("Find the moment itself: " + (d.get("what_happened") or d.get("headline") or "")[:220])

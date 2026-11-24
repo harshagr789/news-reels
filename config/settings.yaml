@@ -43,6 +43,7 @@ media:
   min_clips: 1        # usable video clips; the supervisor asks for event footage (markets: generic b-roll)
   generic_beats: [markets]   # beats with no event footage: b-roll is labelled generic, no "exact" shot needed
   max_followups: 2
+  max_static_share: 0.5   # once labelled: buildings + logos may be at most this share of usable items
   check: true         # a checker agent labels every item (relevance, category, problems); wrong ones are blocked
   blocked_domains:    # free previews from these stock sites carry watermarks: never used in a reel
     [vecteezy.com, istockphoto.com, gettyimages.com, gettyimages.in, shutterstock.com, alamy.com,
@@ -57,7 +58,7 @@ footage:              # the media agent's `nr` footage tools (newsreels/footage.
   backoff_s: [30, 90] # after a bot check / HTTP 429: wait, retry with the tv_embedded client, then with cookies
   preview_max_s: 180  # low-resolution preview window when a video has no storyboard (X, news sites)
   deno: null          # JS runtime for yt-dlp; null = deno on PATH or ~/.deno/bin/deno.exe
-  cookies: null       # null | path to a Netscape cookie file | edge (visitor cookies from a dedicated headless
+  cookies: edge       # null | path to a Netscape cookie file | edge (visitor cookies from a dedicated headless
                       # Edge profile in ~/.newsreels, only after a bot check; never the user's browser profile)
   stale_days_before: 1   # uploads older than event date minus this are flagged STALE (file footage/other event)
   strip_image_params:    # CDN parameters that burn a label/credit into photos

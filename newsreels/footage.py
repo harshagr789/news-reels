@@ -846,8 +846,27 @@ def _best_src(img) -> str:
     return ""
 
 
+def _browser_html(url: str) -> str:
+    """Some news sites refuse plain requests (403): read the page in headless Edge instead."""
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        b = p.chromium.launch(channel="msedge", headless=True)
+        try:
+            pg = b.new_page(user_agent=UA)
+            pg.goto(url, wait_until="domcontentloaded", timeout=45000)
+            pg.wait_for_timeout(2500)
+            return pg.content()
+        finally:
+            b.close()
+
+
 def page_media(story: Story, url: str, fetch=None) -> dict:
-    html = (fetch or _get)(url)
+    try:
+        html = (fetch or _get)(url)
+    except Exception as e:  # noqa: BLE001
+        if fetch or not re.search(r"\b(401|403|429)\b", str(e)):
+            raise
+        html = _browser_html(url)
     res = parse_page(html, url)
     off = [d.lower() for d in (read_json(story.p("dossier.json"), {}) or {}).get("official_sites", [])]
     host = domain(url)

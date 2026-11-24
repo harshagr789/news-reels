@@ -279,6 +279,10 @@ def test_markets_stories_ask_for_generic_b_roll_not_event_footage(tmp_path):
     problems, asks = media.assess(st)
     assert problems == ["No usable video clip yet."] and "--generic" in asks[0]
     assert "MARKETS/ECONOMY" in media.brief(st) and "Reuters" in media.brief(st)
+    for m in media.media_index(st):
+        media_check.set_label(st, m, "generic", "building", [], "none")
+    problems, asks = media.assess(st)
+    assert "6 of 6 usable items are buildings or logos." in problems and any("dealing room" in a for a in asks)
 
 
 def test_add_photo_keeps_the_page_credit_and_rejects_small_images(tmp_path, monkeypatch):
