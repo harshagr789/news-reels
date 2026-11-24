@@ -138,3 +138,28 @@ def test_clip_shots_skip_the_seconds_the_media_checker_flags():
     assert timeline._variant(studio, 0, 0, 3.0, 1)["trim"] == 1.0
     plain = {**clip, "check": {"note": "BSE bull and signage; 2024 archive context."}}
     assert timeline.avoid_ranges(plain) == [] and timeline._variant(plain, 1, 0, 3.0, 2)["trim"] == 4.0
+
+
+def test_ffmpeg_fallback_photo_shots_last_their_full_length(tmp_path):
+    import subprocess
+
+    import cv2
+    import numpy as np
+
+    from newsreels.render import _shot_video
+    from newsreels.state import Story
+    d = tmp_path / "s"
+    d.mkdir()
+    cv2.imwrite(str(d / "a.jpg"), np.random.default_rng(0).integers(0, 255, (200, 300, 3)).astype(np.uint8))
+    base = {"kind": "image", "src": "a.jpg", "px": [300, 200], "box": [0, 0, 1, 1], "zoom": [1.0, 1.04]}
+    shots = {"stack": {**base, "fit": "stack", "panels": [{"cam": [0.3, 0.4], "zoom": 1.2},
+                                                           {"cam": [0.7, 0.4], "zoom": 1.2}]},
+             "cover": {**base, "fit": "cover", "cam": [[0.5, 0.5], [0.5, 0.5]]},
+             "contain": {**base, "fit": "contain", "view": [0, 80, 216, 120]}}
+    for name, sh in shots.items():
+        out = d / f"{name}.mp4"
+        _shot_video(Story(d), sh, 1.0, out, 10, 216, 384)  # (boxblur needs frames about this big)
+        n = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
+                            "stream=nb_read_frames", "-of", "csv=p=0", str(out)], capture_output=True,
+                           text=True).stdout.strip()
+        assert int(n) == 10, (name, n)

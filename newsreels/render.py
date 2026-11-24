@@ -215,8 +215,10 @@ def _shot_video(story: Story, sh: dict, dur: float, out: Path, fps: int, W: int,
         cmd = ["-f", "lavfi", "-i", f"color=c=0x141a2e:s={W}x{H}:d={dur:.3f}:r={fps}"]
         vf = "vignette=PI/4"
     elif sh.get("px"):
-        cmd = (["-stream_loop", "-1", "-ss", f"{sh.get('trim', 0):.2f}"] if sh["kind"] == "video" else []) + \
-            ["-i", str(story.p(sh["src"]))]
+        # a photo is looped into a stream (-frames:v sets the length): a single input frame through
+        # vstack/overlay would make a one-frame shot and desync every later shot of the concat
+        cmd = (["-stream_loop", "-1", "-ss", f"{sh.get('trim', 0):.2f}"] if sh["kind"] == "video" else
+               ["-loop", "1", "-framerate", str(fps)]) + ["-i", str(story.p(sh["src"]))]
         vf = _framed_vf(sh, dur, n, fps, W, H)
     elif sh["kind"] == "video":
         cmd = ["-stream_loop", "-1", "-ss", f"{sh.get('trim', 0):.2f}", "-i", str(story.p(sh["src"]))]

@@ -31,7 +31,7 @@ OUT_W, OUT_H = 1080, 1920
 STACK_H = OUT_H / 2                       # each stack panel is 1080 x 960
 FACE_Y = 0.42                             # where a face's centre sits in the frame when there is vertical room
 STACK_FACE_Y = (0.62, 0.46)               # ... in the top / bottom stack panel (clear of headline and captions)
-VERSION = 8                               # bump to re-analyse cached media
+VERSION = 9                               # bump to re-analyse cached media
 
 
 # ------------------------------------------------------------------ geometry (mirrors NewsReel.tsx)
@@ -259,13 +259,30 @@ def analyze_photo(img, px) -> dict:
 
 # ------------------------------------------------------------------ clips
 def probe(path: Path) -> tuple[int, int, float]:
+    """(width, height, duration) as the picture is shown: phone clips stored landscape with a 90/270 degree
+    rotation (display matrix or rotate tag) are portrait, as ffmpeg decodes them (it applies the rotation)."""
     out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                          "stream=width,height:format=duration", "-of", "json", str(path)],
-                         capture_output=True, text=True, check=True).stdout
+                          "stream=width,height:stream_tags=rotate:stream_side_data=rotation:format=duration",
+                          "-of", "json", str(path)], capture_output=True, text=True, check=True).stdout
     import json
     d = json.loads(out)
     st = (d.get("streams") or [{}])[0]
-    return int(st["width"]), int(st["height"]), float((d.get("format") or {}).get("duration") or 0)
+    w, h = int(st["width"]), int(st["height"])
+    if rotation(st) % 180 == 90:
+        w, h = h, w
+    return w, h, float((d.get("format") or {}).get("duration") or 0)
+
+
+def rotation(stream: dict) -> int:
+    """Display rotation of an ffprobe stream entry in degrees (0, 90, 180, 270)."""
+    rot = (stream.get("tags") or {}).get("rotate")
+    for sd in stream.get("side_data_list") or []:
+        if sd.get("rotation") is not None:
+            rot = sd["rotation"]
+    try:
+        return int(round(float(rot or 0))) % 360
+    except (TypeError, ValueError):
+        return 0
 
 
 def read_frames(path: Path, fps: float, width: int):
@@ -397,7 +414,7 @@ def saliency(grays, cuts: set[int], box, frames=None) -> tuple[list, list]:
         mag = cv2.magnitude(gx, gy)
         if still[i] is not None:
             mag[still[i]] = 0
-        ed = cv2.GaussianBlur(mag, (0, 0), 3)[ya:yb]
+        ed = cv2.GaussianBlur(mag, (0, 0), 3)[ya:yb, xa:xb]   # only the picture inside the box counts
         ed = np.maximum(0, ed - np.percentile(ed, 60))
         j = i - 1 if i > 0 and i not in cuts else (i + 1 if i + 1 < t and (i + 1) not in cuts else None)
         mot = None
@@ -405,7 +422,7 @@ def saliency(grays, cuts: set[int], box, frames=None) -> tuple[list, list]:
             dx, dy = _shift(sm[j], g)
             m = np.float32([[1, 0, dx], [0, 1, dy]])
             warped = cv2.warpAffine(sm[j], m, (sw, sh), borderMode=cv2.BORDER_REPLICATE)
-            d = cv2.GaussianBlur(np.abs(g - warped), (0, 0), 2)[ya:yb]
+            d = cv2.GaussianBlur(np.abs(g - warped), (0, 0), 2)[ya:yb, xa:xb]
             edge_px = int(math.ceil(abs(dx))) + 2
             d[:, :edge_px] = 0
             d[:, -edge_px:] = 0
@@ -419,22 +436,22 @@ def saliency(grays, cuts: set[int], box, frames=None) -> tuple[list, list]:
         c = c / max(1e-6, float(c.sum()))
         if frames is not None:
             lab = cv2.cvtColor(cv2.resize(frames[i], (sw, sh), interpolation=cv2.INTER_AREA),
-                               cv2.COLOR_BGR2LAB)[ya:yb].astype(np.float32)
+                               cv2.COLOR_BGR2LAB)[ya:yb, xa:xb].astype(np.float32)
             ab = lab[..., 1:]
             dist = np.sqrt(((ab - np.median(ab.reshape(-1, 2), axis=0)) ** 2).sum(axis=2))
             if still[i] is not None:
-                dist[still[i][ya:yb]] = 0
+                dist[still[i][ya:yb, xa:xb]] = 0
             pop = np.maximum(0, dist - max(12.0, float(np.percentile(dist, 95)))) * r
             if float(pop.sum()) > 0:
                 c = c + 0.5 * pop.sum(axis=0) / float(pop.sum())
         if mot is not None:
             c = 0.35 * c + mot / max(1e-6, float(mot.sum()))
         full = np.zeros(sw, np.float32)
-        full[xa:xb] = c[: xb - xa]
+        full[xa:xb] = c
         cols.append(full)
         if mot is not None:
             mfull = np.zeros(sw, np.float32)
-            mfull[xa:xb] = mot[: xb - xa]
+            mfull[xa:xb] = mot
             motion.append(mfull)
         else:
             motion.append(None)
@@ -516,20 +533,32 @@ def smooth(xs: list[float], fps: float, deadzone: float = 0.03, hold_s: float = 
 
 
 def simplify(keys: list[list[float]], tol: float = 0.004) -> list[list[float]]:
-    """Drop keyframes that linear interpolation between their neighbours reproduces (jumps are kept)."""
-    if len(keys) <= 2:
+    """Drop keyframes that linear interpolation reproduces within `tol` (Ramer-Douglas-Peucker: every dropped
+    key is checked against the segment that finally replaces it). Jump pairs (keys < 10 ms apart) are kept."""
+    n = len(keys)
+    if n <= 2:
         return keys
-    out = [keys[0]]
-    for i in range(1, len(keys) - 1):
-        a, b, c = out[-1], keys[i], keys[i + 1]
-        if c[0] - b[0] < 0.01 or b[0] - a[0] < 0.01:
-            out.append(b)
-            continue
-        k = (b[0] - a[0]) / max(1e-6, c[0] - a[0])
-        if max(abs(a[1] + (c[1] - a[1]) * k - b[1]), abs(a[2] + (c[2] - a[2]) * k - b[2])) > tol:
-            out.append(b)
-    out.append(keys[-1])
-    return out
+    fixed = {0, n - 1}
+    for i in range(n - 1):
+        if keys[i + 1][0] - keys[i][0] < 0.01:
+            fixed |= {i, i + 1}
+    keep = set(fixed)
+
+    def err(a, b, i):
+        k = (keys[i][0] - keys[a][0]) / max(1e-6, keys[b][0] - keys[a][0])
+        return max(abs(keys[a][j] + (keys[b][j] - keys[a][j]) * k - keys[i][j]) for j in (1, 2))
+
+    stack = []
+    marks = sorted(fixed)
+    stack += [(a, b) for a, b in zip(marks, marks[1:]) if b - a > 1]
+    while stack:
+        a, b = stack.pop()
+        worst, at = max((err(a, b, i), i) for i in range(a + 1, b))
+        if worst > tol:
+            keep.add(at)
+            stack += [(a, at), (at, b)] if at - a > 1 and b - at > 1 else \
+                [(a, at)] if at - a > 1 else [(at, b)] if b - at > 1 else []
+    return [keys[i] for i in sorted(keep)]
 
 
 def _bounds(n: int, cuts: set[int]) -> list[tuple[int, int]]:
