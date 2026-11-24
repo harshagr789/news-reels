@@ -1,4 +1,7 @@
+import os
+import re
 from datetime import datetime, timezone
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -170,8 +173,8 @@ def _nm_folder(st, kept=(), clips=()):
     (f / "_work").mkdir(parents=True, exist_ok=True)
     st.p("media", ".current").write_text(str(f), encoding="utf-8")
     cands = {}
-    for k in kept:
-        _jpg(f / k["path"], seed=hash(k["id"]) % 1000)
+    for i, k in enumerate(kept):
+        _jpg(f / k["path"], seed=100 + i)  # deterministic and distinct (str hashes change per process)
         cands[k["id"]] = {"credit": "pmindia.gov.in", "rights": "official", "w": 1200, "h": 800,
                           "title": k.get("title", "")}
     for c in clips:
@@ -322,3 +325,87 @@ def test_blocked_and_listed_sources():
     assert footage.classify("", "@ANINewsIndia")["origin"] == "wire"
     assert footage.classify("Trakin Tech", "")["rights"] == "third_party"
     assert footage.classify("Random Vlogs", "@random") == {"listed": False}
+
+
+# ------------------------------------------------------------------ review fixes
+def _fake_video(monkeypatch, info=None):
+    info = info or {"url": "https://www.youtube.com/watch?v=c_E8tGicR64", "id": "c_E8tGicR64",
+                    "channel": "ANI News", "handle": "@ANINewsIndia", "duration_s": 400, "title": "t",
+                    "published": "2026-11-23T08:55+00:00"}
+    monkeypatch.setattr(footage, "video_info", lambda story, url, refresh=False: dict(info))
+    monkeypatch.setattr(footage, "probe", lambda p: {"width": 1920, "height": 1080, "duration": 8.0})
+
+
+def test_parallel_extra_writes_keep_every_clip_page_and_drop(tmp_path, monkeypatch):
+    st = _story(tmp_path)
+    _fake_video(monkeypatch)
+    url = "https://www.youtube.com/watch?v=c_E8tGicR64"
+    _extra(st, _x("x01", "image", "media/extra/images/x01.jpg"))
+
+    def inner(tmp, s, e):  # while the outer download runs, other `nr` calls change extra.json
+        tmp.with_suffix(".mp4").write_bytes(b"inner")
+        with footage.extra_txn(st) as data:
+            data["pages"]["https://a.com/x"] = {"photos": [], "official": False}
+        footage.drop_extra(st, "x01", "wrong photo")
+
+    def outer(tmp, s, e):
+        footage.cut_clip(st, url, 30, 8, "second", "w", download=inner)
+        tmp.with_suffix(".mp4").write_bytes(b"outer")
+
+    item = footage.cut_clip(st, url, 2, 8, "first", "w", download=outer)
+    data = footage.load_extra(st)
+    assert [x["id"] for x in data["items"]] == ["x01", "x02", "x03"] and item["id"] == "x03"
+    assert data["items"][0]["removed"] and "https://a.com/x" in data["pages"]
+    assert st.p(data["items"][1]["path"]).read_bytes() == b"inner"
+    assert st.p(data["items"][2]["path"]).read_bytes() == b"outer"
+    assert data["items"][2]["path"].endswith("x03_first.mp4")
+    assert not list(st.p("media", "extra", "clips").glob("_tmp_*"))
+
+
+def test_a_lock_left_by_a_killed_process_is_broken_at_once(tmp_path):
+    import subprocess
+    import sys
+    import time
+    from newsreels.util import file_lock, pid_alive
+    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    p.wait()
+    lock = tmp_path / "youtube.lock"
+    lock.write_text(str(p.pid))
+    assert pid_alive(os.getpid()) and not pid_alive(p.pid)
+    t = time.monotonic()
+    with file_lock(lock, timeout=600):
+        assert lock.read_text() == str(os.getpid())
+    assert time.monotonic() - t < 5 and not lock.exists()
+
+
+def test_storyboard_paths_never_come_from_the_url_or_extractor_id(tmp_path, monkeypatch):
+    st = _story(tmp_path)
+    from PIL import Image
+    _fake_video(monkeypatch, {"url": "https://news.example.com/v", "id": "../../../pwn:*", "duration_s": 60,
+                              "storyboard": {"rows": 1, "columns": 1, "width": 8, "height": 8, "fragments": []}})
+    monkeypatch.setattr(footage, "storyboard_tiles", lambda *a, **k: [(0, Image.new("RGB", (16, 9), "red"))])
+    res = footage.storyboard(st, "https://news.example.com/..%2F..%2Fpwn:*?v=1")
+    out = Path(res["sheet_to_look_at"]).resolve()
+    assert st.p("media", "extra", "_work").resolve() in out.parents
+    assert re.fullmatch(r"sb_u[0-9a-f]{12}_0-60\.jpg", out.name)
+    assert footage.media_key("https://youtu.be/c_E8tGicR64") == "c_E8tGicR64"
+    assert footage.media_key("https://twitter.com/alecqfong/status/2124938191761555517") == "x2124938191761555517"
+
+
+def test_prasar_bharati_and_pib_are_blocked_by_domain(tmp_path):
+    st = _story(tmp_path)
+    assert footage.classify(url="https://pib.gov.in/PressReleasePage.aspx?PRID=1")["blocked"].startswith("PIB")
+    assert footage.classify(url="https://static.pib.gov.in/WriteReadData/a.jpg")["blocked"]
+    assert footage.classify(url="https://ddnews.gov.in/en/x")["blocked"].startswith("Prasar Bharati")
+    assert "blocked" not in footage.classify(url="https://notpib.gov.in.example.com/x")
+    with pytest.raises(RuntimeError, match="blocked"):
+        footage.add_photo(st, "https://static.pib.gov.in/a.jpg", "x", "y", page="https://pib.gov.in/p",
+                          get=lambda u: pytest.fail("must not download"))
+    res = footage.page_media(st, "https://www.newsonair.gov.in/story", fetch=lambda u: "<img src='a.jpg'>")
+    assert res["blocked"] and res["photos"] == []
+    _nm_folder(st)
+    _jpg(st.p("media", "extra", "images", "x01.jpg"), seed=1)
+    _extra(st, _x("x01", "image", "media/extra/images/x01.jpg", credit="Some Outlet", channel="someoutlet.com",
+                  source_url="https://sansadtv.nic.in/photo"))
+    idx = {m["id"]: m for m in media.media_index(st)}
+    assert idx["x01"]["blocked"] and "Prasar Bharati" in idx["x01"]["blocked_why"]
