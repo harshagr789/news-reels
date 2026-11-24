@@ -188,3 +188,44 @@ def test_timeline_passes_the_played_part_of_the_track_and_the_shot_layout():
     punch = timeline._variant(clip, 1, 0, 2.0, 4)   # punch-in on a tracked clip: the subject stays in
     assert punch["fit"] == "cover" and max(punch["zoom"]) <= reframe.track_zoom(clip, clip["track"], 2.5, 4.5,
                                                                                   clip["box"]) + 1e-6
+
+
+# ------------------------------------------------------------------ review fixes
+def test_saliency_columns_stay_where_the_object_is_inside_a_box():
+    import cv2
+    rng = np.random.default_rng(5)
+    grays = np.full((6, 90, 160), 90, np.uint8)
+    for g in grays:
+        g[30:60, 64:80] = cv2.resize(rng.integers(0, 255, (6, 4)).astype(np.uint8), (16, 30))  # object at 0.40-0.50
+    cols, _ = reframe.saliency(grays, set(), [0.25, 0.0, 0.75, 1.0])
+    peak = (int(np.argmax(cols[0])) + 0.5) / 160
+    assert 0.38 < peak < 0.52 and cols[0][:40].sum() == 0 and cols[0][120:].sum() == 0
+
+
+def test_rotated_phone_clips_are_probed_portrait(monkeypatch):
+    import json
+    import subprocess
+
+    def fake(entry):
+        class R:
+            stdout = json.dumps({"streams": [entry], "format": {"duration": "4.0"}})
+        return lambda *a, **k: R()
+    monkeypatch.setattr(subprocess, "run", fake({"width": 1920, "height": 1080,
+                                                 "side_data_list": [{"rotation": -90}]}))
+    assert reframe.probe("x.mp4") == (1080, 1920, 4.0)
+    monkeypatch.setattr(subprocess, "run", fake({"width": 1920, "height": 1080, "tags": {"rotate": "270"}}))
+    assert reframe.probe("x.mp4")[:2] == (1080, 1920)
+    monkeypatch.setattr(subprocess, "run", fake({"width": 1920, "height": 1080,
+                                                 "side_data_list": [{"rotation": 180}]}))
+    assert reframe.probe("x.mp4")[:2] == (1920, 1080)
+
+
+def test_simplified_track_stays_within_tolerance_of_every_key_and_keeps_jumps():
+    keys = [[i / 4, round(0.3 + 0.2 * (i / 40) ** 2, 4), 0.5] for i in range(41)]
+    keys += [[10.0 - 0.001 + 0.001, 0.3, 0.5]]
+    keys[-2:] = [[9.999, keys[-2][1], 0.5], [10.0, 0.8, 0.5]]   # a jump at a cut
+    out = reframe.simplify(keys, 0.004)
+    assert len(out) < len(keys) and [9.999, keys[-2][1], 0.5] in out and out[-1] == [10.0, 0.8, 0.5]
+    for k in keys[:-1]:
+        x, _ = reframe.track_at(out, k[0])
+        assert abs(x - k[1]) <= 0.004 + 1e-9

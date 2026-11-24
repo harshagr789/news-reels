@@ -7,10 +7,34 @@
 #   match:     optional: only videos whose title contains one of these words (a person on a company channel)
 #   channel_names: optional: the channel's display name when it differs from the handle ("All-In Podcast")
 #   rights:    optional: official (default; the person's/company's/show's own channel), licensed, or newsroom
-#              (another outlet's journalism, e.g. 60 Minutes: skipped by the picker, credited NOT VERIFIED)
+#              (another outlet's journalism, e.g. 60 Minutes: see `rights.newsroom` below)
 #   region:    optional: e.g. india - `clip scan|auto --region india` uses only those targets
 #
 # A video is credited to the FIRST target that accepts it, so people (with `match`) come before their company.
+#
+# rights: what `clip make` / `clip auto` do with footage that is not from an official target (allow | review |
+# block; review = the reel is made but held in exports/clips/_review until a person looks; `--rights-ok` on
+# make/redo is a person's go-ahead).
+#   newsroom:    another outlet's footage (a `rights: newsroom` target or a channel in `newsrooms`). News channels
+#                with their logos are fine to clip; their reels are held for review by default.
+#   reupload:    someone else's footage re-posted by a clips/fan/compilation channel (named in `reuploaders`, or
+#                found by its signals: "fair use" disclaimers, "full interview" of a famous person on a channel
+#                that is not theirs, a clips-style channel name, another source's logo seen by the visual check).
+#                Blocked by default: find the original upload instead.
+#   unverified:  any other channel (a podcast's own channel, a conference, a sports league ...): allowed with a
+#                warning by default.
+rights:
+  newsroom: review
+  reupload: block
+  unverified: allow
+  newsrooms: [CNN, CNBC, CNBC Television, CNBC International TV, Bloomberg Television, Bloomberg Originals,
+              Bloomberg Podcasts, CBS News, CBS Mornings, 60 Minutes, NBC News, TODAY, ABC News, Fox News,
+              Fox Business, BBC News, Sky News, Reuters, Associated Press, Al Jazeera English, PBS NewsHour,
+              The Wall Street Journal, The New York Times, The Washington Post, Financial Times, The Economist,
+              Yahoo Finance, Forbes, Fortune Magazine, TIME, NDTV, NDTV Profit, India Today, Aaj Tak, Times Now,
+              Republic World, WION, Mint, The Hindu, Hindustan Times, ANI News, DD News, Zee News, ABP NEWS,
+              CNN-News18, News18, Moneycontrol, ET NOW, Business Today]
+  reuploaders: ["@MattPociusonTeslaMoney"]   # re-posted Elon Musk's TomorrowX interview (Nov. 2026)
 
 targets:
   # people (on their company's channel)
@@ -83,7 +107,7 @@ targets:
     channel_names: [PowerfulJRE]
   - name: 60 Minutes
     channels: [https://www.youtube.com/@60minutes]
-    rights: newsroom   # CBS's own reporting: the picker skips it and credits say NOT VERIFIED unless licensed
+    rights: newsroom   # CBS's own reporting: the picker passes on packages; reels are held for review (rights.newsroom)
   - name: Big Think
     channels: [https://www.youtube.com/@bigthink]
   - name: Marques Brownlee
