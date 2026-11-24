@@ -38,10 +38,6 @@ export type Brand = {name: string; handle: string; accent: string; accent_text: 
 export type Music = {src: string; volume: number; duck: number; label?: string};
 export type Sfx = {at: number; src: string; volume: number};
 
-export type VisualItem = {label: string; value?: string; sub?: string; muted?: boolean; at: number};
-export type Visual = {type: 'list' | 'timeline' | 'price' | 'explain'; title: string; text?: string; items: VisualItem[];
-  start: number; end: number; seg: number};
-
 export type Timeline = {
   version?: number;
   style?: 'plain' | 'bold';
@@ -63,7 +59,6 @@ export type Timeline = {
   segments: Segment[];
   shots: Shot[];
   captions: Caption[];
-  visuals?: Visual[];
   speech: [number, number][];
   music: Music | null;
   sfx: Sfx[];
