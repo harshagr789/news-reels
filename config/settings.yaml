@@ -49,7 +49,7 @@ script:
   min_words: 55       # 22-32 s of narration at a natural pace (~140-160 words per minute)
   max_words: 82
   min_voice_s: 21     # measured narration length (the script is sent back until it fits)
-  max_voice_s: 32
+  max_voice_s: 36     # natural narrators (ElevenLabs ~2 words/s) need the room; Instagram API caps reels at ~40 s
   max_hook_words: 18
   max_onscreen_words: 5
   min_beats: 2
@@ -118,7 +118,7 @@ render:
   tail_s: 1.6         # closing card after the narration ends (follow card on a dimmed frame)
   concurrency: 4      # Remotion render threads
   min_duration_s: 15
-  max_duration_s: 35
+  max_duration_s: 39
   max_shot_s: 3.2     # longer stretches are split into extra shots (other media, punch-ins, clip offsets)
   qc_max_shot_s: 4.0  # QC fails a reel with any shot longer than this
   fresh_hours: 6      # "JUST IN" badge only when the newest source is this recent
