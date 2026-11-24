@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from . import gates
 from .articles import article_files, load_article, art_status, story_texts
 from .config import load_settings
 from .search import norm_url, seen_urls
@@ -260,7 +261,20 @@ def check_script(story: Story, media_ids: set[str], bf: dict | None = None) -> t
     if media_ids and all(m == "card" for g in segs for m in (g.get("media") if isinstance(g.get("media"), list)
                                                             else [g.get("media")])):
         errs.append("media is available but every segment uses 'card'")
+    if segs and (p := gates.hook_text_problem(str(segs[0].get("onscreen", "")))):
+        errs.append(f"segment 1 (hook): {p}")
+    if info and any(info.values()):
+        from .video import plan_context
+        g_errs, g_warns = gates.split(gates.evaluate(gates.plan_from_script(sc), info, segs, d,
+                                                     **plan_context(story)), blocking=SCRIPT_GATES)
+        errs += g_errs
+        warns += g_warns
     return errs, warns, sc
+
+
+# picture rules the scriptwriter must meet; the rest (variety, shares, source mix) are the director's job and are
+# warnings here
+SCRIPT_GATES = {"hook", "card", "person", "stale", "generic", "clip"}
 
 
 APPROX_UP = re.compile(r"\b(over|more than|above|at least|upwards of)\s*$", re.I)       # spoken <= fact

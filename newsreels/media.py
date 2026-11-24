@@ -237,10 +237,10 @@ def _manifest_items(f: Path, rel: str) -> list[dict]:
 def _annotate(story: Story, items: list[dict]) -> None:
     """Faces, subject, crop track/layouts and the screenshot/chart flag for each item (newsreels.reframe; cached
     by file size + mtime + analysis version)."""
-    from .media_analysis import analyze_clip, analyze_image
+    from .media_analysis import analyze_clip, analyze_image, measure_luma
     from .reframe import VERSION
     keys = ("faces", "focus", "graphic", "aspect", "px", "box", "bg", "subject", "layout", "panels", "product",
-            "track", "layouts", "subj", "fs", "focus0")
+            "track", "layouts", "subj", "fs", "focus0", "luma")
     cache_p = story.p("media", "analysis.json")
     cache = read_json(cache_p, {}) or {}
     for it in items:
@@ -253,6 +253,12 @@ def _annotate(story: Story, items: list[dict]) -> None:
             except Exception as e:  # noqa: BLE001 - analysis is an enhancement, never a blocker
                 cache[key] = {"faces": [], "focus": [0.5, 0.45], "graphic": False, "error": str(e)[:120],
                               "v": VERSION}
+        if cache[key].get("luma_v") != 2:  # brightness (gates: dark openings); cheap, added without a re-analysis
+            try:
+                cache[key]["luma"] = measure_luma(p, it["kind"])
+            except Exception:  # noqa: BLE001
+                cache[key]["luma"] = None
+            cache[key]["luma_v"] = 2
         it.update({k: cache[key][k] for k in keys if cache[key].get(k) is not None})
         it["blocked"] = _blocked(it)
     write_json(cache_p, cache)
@@ -320,6 +326,14 @@ def assess(story: Story) -> tuple[list[str], list[str]]:
     if not markets and labelled and not any((x["check"] or {}).get("relevance") == "exact" for x in labelled):
         problems.append("Nothing shows the event itself (the checker rated no item an exact match).")
         asks.append("Find the moment itself: " + (d.get("what_happened") or d.get("headline") or "")[:220])
+    from . import gates
+    from .footage import event_date
+    if len(labelled) >= 3 and not any(gates.hook_fit(x, event_date(story), markets) for x in usable):
+        problems.append("No item can open the reel: every usable one is a logo, building, chart/screen, dark frame, "
+                        "generic b-roll or footage uploaded before the event.")
+        asks.append("Add one strong opening picture: " + (
+            "people in the market (traders at screens, shoppers, a busy jewellery counter)" if markets else
+            "the main person or the moment itself, a clip if possible") + ".")
     covered = " ".join(x["shot"].lower() for x in usable)
     missing = [sh for sh in d.get("shot_ideas", []) if not _overlap(sh, covered)]
     if missing and len(usable) < need:

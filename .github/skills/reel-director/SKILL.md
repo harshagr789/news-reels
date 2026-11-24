@@ -67,7 +67,7 @@ One entry per script segment, in the same order:
 ```json
 {
   "segments": [
-    {"onscreen": "Reported: Feb/Mar 2027", "facts": ["F2"],
+    {"onscreen": "iPhone 18 + iPad by March", "facts": ["F2"],
      "shots": [{"media": "m06"}, {"media": "m04", "anchor": "iPhones"}, {"media": "m05", "anchor": "iPad"}]},
     {"onscreen": "A20 chip, 9GB RAM", "facts": ["F9"],
      "shots": [{"media": "m04"}, {"media": "m06", "anchor": "battery"}]}
@@ -83,8 +83,28 @@ One entry per script segment, in the same order:
   - Pick anchors at least ~0.8 s apart.
   - The reel's very first shot must be a clip or a real photo, never a `graphic`.
   - Don't start a segment on the item the previous segment ended on, and don't let one item fill the
-    reel: no item may be on screen for more than 40% of it. With few photos of the exact product, mix
+    reel: no item may be on screen for more than 30% of it. With few photos of the exact product, mix
     in footage of the same company or family (an Apple desk scene and the logo fit any Apple line).
+
+## Picture rules `nr check-video` enforces
+
+Each of these is an error only when the media list has a better item; the message names the ids to use.
+
+- **Opening:** the first shot is the strongest item: a person, action or the event itself (`exact`), never
+  a text card, a logo, a building, a chart/screen, a dark frame or `generic` b-roll.
+- **Variety:** at least 5 different items in the reel when 6 or more are usable (with fewer, all but
+  one); no item on screen for more than 30% of the reel; buildings and logos together at most 30%.
+- **Motion:** when the list has a clip rated `exact` or `related`, the reel shows at least one clip.
+- **People:** when a line names a person and an item shows them (their name is in its `shot`), cut to that
+  item on their name in that segment.
+- **No text cards mid-reel:** `"card"` in the hook or a beat is an error while a fitting item exists.
+- **Accuracy:** under the hook (and lines that cite the hook's facts) use items of the event itself: no
+  `generic` b-roll there, and never an item uploaded before the event that is rated `exact`.
+- **Outlets' footage:** news/wire/creator clips are fine (their logos too), but cut away from one after
+  at most 6 s and come back, keep one outlet's footage under half the reel when others have footage too,
+  and don't string more than 3 match clips together that the voice isn't talking about (a highlights
+  package).
+- **Hook headline:** the hook's `onscreen` is also the cover headline: say the news, never just a date.
 - **onscreen:**
   - 2-5 words (outro up to 6), in normal sentence case. The renderer styles it.
   - No quote marks, hashtags or emojis.

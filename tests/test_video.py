@@ -3,7 +3,7 @@ from newsreels.state import Story
 from newsreels.util import write_json
 
 
-def _story(tmp_path, cards=None):
+def _story(tmp_path, cards=None, step=0.5):
     d = tmp_path / "run" / "stories" / "01_x"
     spec = {"title": "Apple launches", "theme": "tech"}
     if cards is not None:
@@ -17,7 +17,7 @@ def _story(tmp_path, cards=None):
     for si, text in enumerate(segs):
         for w in text.split():
             words.append({"text": w, "seg": si, "start": round(t, 2), "end": round(t + 0.3, 2)})
-            t += 0.5
+            t += step
     write_json(d / "audio" / "words.json", {"duration": t, "words": words})
     write_json(d / "script.json", {"segments": [
         {"role": "hook", "text": segs[0], "onscreen": "APPLE LAUNCH", "facts": ["F1"], "media": ["m1"]},
@@ -38,7 +38,7 @@ def _video(st, segs):
 def test_good_plan_passes(tmp_path):
     st = _story(tmp_path)
     errs, _, _ = _video(st, [
-        {"onscreen": "Reported: Mar 2027", "shots": [{"media": "m1"}, {"media": "m2", "anchor": "iPad"}]},
+        {"onscreen": "iPhone 18 by Mar 2027", "shots": [{"media": "m1"}, {"media": "m2", "anchor": "iPad"}]},
         {"onscreen": "From 64,900", "shots": [{"media": "m1"}, {"media": "m3", "anchor": "cheaper iPhone"}]}])
     assert errs == []
 
@@ -63,7 +63,7 @@ def test_plan_problems_are_caught(tmp_path):
 def test_cards_checked_when_on(tmp_path):
     st = _story(tmp_path, cards=True)
     errs, _, _ = _video(st, [
-        {"onscreen": "Reported: Mar 2027", "shots": [{"media": "m1"}, {"media": "m2", "anchor": "iPad"}]},
+        {"onscreen": "iPhone 18 by Mar 2027", "shots": [{"media": "m1"}, {"media": "m2", "anchor": "iPad"}]},
         {"onscreen": "Spring launch first", "shots": [{"media": "m1"}, {"media": "m2", "anchor": "cheaper"}],
          "cards": [{"type": "price", "title": "Launch price", "anchor": "cheaper",
                     "items": [{"label": "iPhone 17e", "value": "From 64,900", "anchor": "iPhone"}]},
@@ -103,10 +103,10 @@ def test_disclaimer_headlines_and_text_card_shots(tmp_path):
 
 
 def test_one_item_filling_the_reel_and_thin_cards(tmp_path):
-    st = _story(tmp_path, cards=True)
+    st = _story(tmp_path, cards=True, step=2.0)  # a reel-length (36 s) narration
     info = {**INFO, "m6": {"kind": "clip"}}
     write_json(st.p("video.json"), {"segments": [
-        {"onscreen": "Reported: Mar 2027", "shots": [{"media": "m1"}, {"media": "m2", "anchor": "iPhone"}],
+        {"onscreen": "iPhone 18 by Mar 2027", "shots": [{"media": "m1"}, {"media": "m2", "anchor": "iPhone"}],
          "cards": [{"type": "list", "title": "RAM", "items": [{"label": "Working memory"}]}]},
         {"onscreen": "Spring first", "shots": [{"media": "m2"}, {"media": "m1", "anchor": "iPhone"}]}]})
     errs, _, _ = video.check_video(st, info)
@@ -114,3 +114,26 @@ def test_one_item_filling_the_reel_and_thin_cards(tmp_path):
     assert "m2 is on screen for" in text
     assert "starts on m2" in text
     assert "needs 2-5 items" in text
+
+
+def test_picture_gates_in_the_director_check(tmp_path):
+    st = _story(tmp_path, step=2.0)
+    info = {"b1": {"kind": "image", "shot": "Apple Park exterior", "check": {"relevance": "generic", "category": "building"}},
+            "c1": {"kind": "clip", "shot": "iPhone 18 on stage", "check": {"relevance": "exact", "category": "product"}},
+            "p1": {"kind": "image", "shot": "iPad on a desk", "check": {"relevance": "related", "category": "product"}}}
+    write_json(st.p("video.json"), {"segments": [
+        {"onscreen": "24 Nov 2026", "shots": [{"media": "b1"}, {"media": "p1", "anchor": "iPad"}]},
+        {"onscreen": "Spring first", "shots": [{"media": "card"}, {"media": "p1", "anchor": "iPhone"}]}]})
+    errs, _, _ = video.check_video(st, info)
+    text = "\n".join(errs)
+    assert "opens on b1 (a building)" in text and "c1" in text     # a stronger opener exists
+    assert "only a date" in text                                    # hook headline = cover headline
+    assert "no video on screen although clips of the story exist (c1)" in text
+    assert "generic b-roll under a line that describes the event" in text
+
+
+def test_script_check_blocks_only_the_scriptwriters_picture_rules(tmp_path):
+    from newsreels.validate import SCRIPT_GATES
+    from newsreels import gates
+    found = [("distinct", "fix", "a"), ("hook", "fix", "b"), ("share", "fix", "c")]
+    assert gates.split(found, blocking=SCRIPT_GATES) == (["b"], ["a", "c"])

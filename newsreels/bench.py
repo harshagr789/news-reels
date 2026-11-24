@@ -200,6 +200,9 @@ def rebuild(story_dir: Path, work: Path) -> tuple[dict, list[dict]]:
                                          encoding="utf-8")
         if (story_dir / "media" / "analysis.json").exists() and not (md / "analysis.json").exists():
             shutil.copy2(story_dir / "media" / "analysis.json", md / "analysis.json")
+        for n in ("check.json", "hashes.json"):  # the checker's labels and duplicate hashes (Phase 2 stories)
+            if (story_dir / "media" / n).exists():
+                shutil.copy2(story_dir / "media" / n, md / n)
     st = Story(d)
     items = media_index(st)
     tl = build_timeline(st)

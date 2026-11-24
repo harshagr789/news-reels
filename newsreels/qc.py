@@ -98,23 +98,71 @@ def run_qc(story: Story, reel: Path) -> dict:
                         + ", ".join(dict.fromkeys(voice["possibly_mispronounced"])))
     contact_sheet(reel, rd / f"{reel.stem}.contact.jpg", dur)
     contact_sheet(reel, rd / f"{reel.stem}.1fps.jpg", dur, n=max(1, int(dur)), cols=8)
-    if not (rd / "cover.jpg").exists() or (rd / "cover.jpg").stat().st_mtime < reel.stat().st_mtime - 600:
-        cover(reel, rd / "cover.jpg")
-    write_srt(tl, rd / "captions.srt")
     media = read_json(story.p("media_index.json"), []) or []
+    info = {m["id"]: m for m in media if m.get("id")}
+    if not (rd / "cover.jpg").exists() or (rd / "cover.jpg").stat().st_mtime < reel.stat().st_mtime - 600:
+        cp = tl.get("cover") or {}
+        sh = shots[cp["shot"]] if isinstance(cp.get("shot"), int) and cp["shot"] < len(shots) else None
+        cover(reel, rd / "cover.jpg", at=round(sh["start"] + max(0.3, cp.get("at", 0)), 2) if sh else 1.0)
+    write_srt(tl, rd / "captions.srt")
+    picture = picture_gates(story, tl, info)
+    issues += picture["errors"]
+    warnings += picture["warnings"]
     used = {sh.get("src") for sh in shots}
     credits = []
     for m in media:
         if m["path"] in used and m.get("credit") and m["credit"] not in credits:
             credits.append(m["credit"])
     (rd / "credits.txt").write_text("Images/video: " + ", ".join(credits) + "\n" if credits else "", encoding="utf-8")
-    review_rights = sorted({m["credit"] for m in media if m["rights"] not in ("official", "cc") and m["path"] in used})
+    rights = rights_items(media, used)
     res = {"file": reel.name, "duration": round(dur, 2), "resolution": f"{v.get('width')}x{v.get('height')}",
            "black_s": black, "lufs": lufs, "shots": len(shots), "longest_shot_s": max(lens) if lens else None,
-           "issues": issues, "ok": not issues, "warnings": warnings, "rights_to_review": review_rights,
+           "issues": issues, "ok": not issues, "warnings": warnings,
+           "rights_to_review": [r["line"] for r in rights], "rights_items": rights, "picture": picture["metrics"],
            "music": (tl.get("music") or {}).get("label"), "voice": voice.get("voice"), "heard": voice.get("heard")}
     write_json(rd / f"{reel.stem}.qc.json", res)
     return res
+
+
+def rights_items(media: list[dict], used: set) -> list[dict]:
+    """Every item on screen that is not the subject's own material (origin != official, or rights other than
+    official/cc), with what a human needs to clear it: credit, origin, the source link (timestamped for clips)."""
+    out, seen = [], set()
+    for m in media:
+        if m.get("path") not in used:
+            continue
+        org = m.get("origin") or ("official" if m.get("rights") in ("official", "cc") else "web")
+        if org == "official" and m.get("rights") in ("official", "cc", None):
+            continue
+        key = (m.get("credit"), m.get("source_url"))
+        if key in seen:
+            continue
+        seen.add(key)
+        url = m.get("source_url") or ""
+        span = f" {m['start']:.0f}-{m['end']:.0f}s" if m.get("kind") == "clip" and m.get("start") is not None \
+            and m.get("end") is not None else ""
+        out.append({"id": m.get("id"), "credit": m.get("credit") or "?", "origin": org, "rights": m.get("rights"),
+                    "kind": m.get("kind"), "source_url": url,
+                    "line": f"{m.get('credit') or '?'} [{org}, {m.get('kind')}{span}] {url}".strip()})
+    return out
+
+
+def picture_gates(story: Story, tl: dict, info: dict[str, dict]) -> dict:
+    """The reel's picture against the gates (newsreels.gates): clear defects fail QC, everything else is a
+    warning - a finished reel is not thrown away for something nobody can fix now."""
+    from . import gates
+    from .video import plan_context
+    sc = read_json(story.p("script.json"), {}) or {}
+    facts = [g.get("facts") or [] for g in sc.get("segments") or []]
+    segs = [{**g, "facts": facts[i] if i < len(facts) else []} for i, g in enumerate(tl.get("segments") or [])]
+    plan = gates.plan_from_timeline(tl)
+    dur = float(tl.get("narrationEnd") or tl.get("duration") or 0)
+    found = gates.evaluate(plan, info, segs, read_json(story.p("dossier.json"), {}) or {}, **plan_context(story),
+                           dur=dur or None)
+    framed, metrics = gates.framing(tl, info)
+    errs, warns = gates.split(found + framed, qc=True)
+    metrics.update(gates.composition(plan, info, dur or 1.0))
+    return {"errors": errs, "warnings": [f"picture: {w}" for w in warns], "metrics": metrics}
 
 
 def review(story: Story, reel: Path) -> dict:
@@ -127,11 +175,59 @@ def review(story: Story, reel: Path) -> dict:
     ok = load_settings().get("voice.heard_ok") or {}
     ok_note = ("; ".join(f"{k} (recognised as {', '.join(v)})" for k, v in ok.items())
                or "none")
+    lo, hi = float(s.get("render.min_duration_s", 18)), float(s.get("render.max_duration_s", 32))
+    dur = (read_json(story.p("render", f"{reel.stem}.qc.json"), {}) or {}).get("duration")
     prompt = skill_text("reel-reviewer") + (
         f"\n\nFrames, one per second in order: render/{reel.stem}.1fps.jpg\nCover: render/cover.jpg\n"
         f"Script: script.json\nWhat the voice was heard saying, per segment (speech recognition): {heard}\n"
         f"Names that are pronounced correctly although recognition writes them differently: {ok_note}\n"
+        f"Length: {dur or '?'} s; the allowed range is {lo:.0f}-{hi:.0f} s"
+        + (" (in range: don't report the length)" if dur and lo <= float(dur) <= hi else "") + ".\n"
         "Write your verdict to render/review.json.")
     run_agent(prompt, cwd=story.dir, log=story.p("logs", "review.log"),
               allow=[f"write({out})"], timeout_min=float(s.get("agents.timeout_min.review", 6)), name="review")
-    return read_json(out, {"ok": None, "issues": ["reviewer wrote no verdict"]})
+    verdict = read_json(out, {"ok": None, "issues": ["reviewer wrote no verdict"]})
+    in_range = bool(dur) and lo <= float(dur) <= hi
+    screened = screen_review(verdict, in_range)
+    if screened is not verdict:
+        write_json(out, screened)
+    return screened
+
+
+STOCK = re.compile(r"\b(getty|shutterstock|alamy|istock|adobe ?stock|dreamstime|123rf|depositphotos|vecteezy|"
+                   r"freepik|bigstock)\b", re.I)
+LOGO = re.compile(r"\b(watermark\w*|channel bugs?|bug|broadcaster|corner logo|channel (?:mark|branding)|"
+                  r"logo (?:at|in) the (?:upper |top |lower |bottom )?(?:right|left|corner)|"
+                  r"(?:upper|top|lower|bottom)[- ](?:right|left) (?:logo|corner)|licen[cs]ed|"
+                  r"clean(?:er)? (?:footage|version|feed)|without (?:a |the )?(?:logo|watermark))\b", re.I)
+COLLIDES = re.compile(r"\b(behind (?:the|our) (?:headline|caption|text)|compet\w+ with|fight\w* (?:the|our)|"
+                      r"clash\w*|collid\w*|overlap\w*|obscur\w+ (?:the|our) (?:headline|caption|text)|"
+                      r"cover(?:s|ing)? (?:the|our) (?:headline|caption|text)|move (?:the|our) (?:headline|caption|text)|"
+                      r"anchor|studio|full-screen)\b", re.I)
+LENGTH_WHAT = re.compile(r"\b(reel|video|narration|end card|runtime|run time|total length|overall)\b", re.I)
+LENGTH_HOW = re.compile(r"\b(exceed\w*|longer than|beyond|too long|requested|shorten\w*|trim\w*|\d+\s*-\s*\d+ ?"
+                        r"seconds|within \d+)\b", re.I)
+
+
+def screen_review(verdict: dict, length_ok: bool) -> dict:
+    """Drop reviewer notes the user's rules make moot, so they never trigger a rewrite: other outlets' logos and
+    channel bugs (allowed; only a collision with our text, another outlet's full-screen package or a stock
+    watermark counts) and the reel's length when QC found it in range. A failed verdict with nothing left
+    passes."""
+    def moot(t: str) -> bool:
+        t = str(t)
+        if LOGO.search(t) and not STOCK.search(t) and not COLLIDES.search(t):
+            return True
+        return length_ok and bool(LENGTH_WHAT.search(t) and LENGTH_HOW.search(t)) and \
+            not re.search(r"\b(shot|picture|frame|image|face|text|headline|caption)s?\b", t, re.I)
+    issues = verdict.get("issues") or []
+    keep = [x for x in issues if not moot(x)]
+    sugg = [x for x in verdict.get("suggestions") or [] if not moot(x)]
+    if len(keep) == len(issues) and len(sugg) == len(verdict.get("suggestions") or []):
+        return verdict
+    out = {**verdict, "issues": keep, "suggestions": sugg,
+           "ignored": [x for x in issues if moot(x)] + [x for x in verdict.get("suggestions") or [] if moot(x)]}
+    if verdict.get("ok") is False and not keep and not verdict.get("mispronounced"):
+        out["ok"] = True
+        out["note"] = "passed: the only issues were allowed outlet logos or the reel's (in-range) length"
+    return out

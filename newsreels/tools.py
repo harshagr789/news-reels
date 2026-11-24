@@ -103,7 +103,11 @@ def cmd_dossier(a):
 
 
 def cmd_media(a):
-    items = media_index(story_from_env_or_cwd())
+    from . import gates
+    from .footage import event_date
+    st = story_from_env_or_cwd()
+    items = media_index(st)
+    ev = event_date(st)
     out = []
     for m in items:
         if m.get("blocked"):
@@ -117,12 +121,17 @@ def cmd_media(a):
             row["shows"] = f"{chk.get('relevance')} {chk.get('category')}"  # e.g. "exact action", "generic place"
         if m.get("generic") or chk.get("relevance") == "generic":
             row["generic"] = True  # on-topic b-roll, not the event: never say or imply it shows the event
+        if gates.is_stale(m, ev):
+            row["before_event"] = True  # uploaded before the event: file footage, never the event itself
+        if gates.is_dark(m):
+            row["dark"] = True  # nothing in the frame is lit: never the opening shot
         out.append(row)
     emit({"media": out,
           "note": "use these ids in script.json 'media' (a list of 1-3 per segment, in order); 'card' = text "
                   "card. Items with graphic=true are screenshots/charts: not for the hook. `shows` = how well it "
                   "matches the story (exact = the event itself) and what it is; prefer exact items for the hook "
-                  "and generic=true items only as background for context lines."})
+                  "and generic=true items only as background for context lines. before_event / dark items never "
+                  "open the reel."})
 
 
 # ------------------------------------------------------------------ media agent: footage tools

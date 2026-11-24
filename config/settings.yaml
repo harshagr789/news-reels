@@ -259,6 +259,28 @@ render:
   review_agent: true  # an agent looks at a 1-frame-per-second sheet and the heard transcript
   max_revisions: 1    # if the reviewer fails a reel, rewrite the script with its notes this many times
 
+# Picture gates (newsreels/gates.py) on the script's media lists, the director's video.json and the built
+# timeline. In check-script/check-video a problem the agent can fix with items the index has is an error (the
+# agent re-plans); in QC only clear defects fail the reel (blocked item on screen, broken shot, stale footage
+# under the hook, extreme enlargement) and the rest are warnings. Shares are of the narration's length.
+# Calibrated on 121 past reels (runs/_bench/phase3_*.json).
+gates:
+  min_reel_s: 15          # the composition gates (variety, shares) apply to reel-length narrations only
+  min_distinct: 5         # different items on screen when the index has 6+ usable ones (else all but one)
+  max_item_share: 0.30    # one item on screen at most this long (raised to 1/usable + 10% when items are few)
+  max_static_share: 0.30  # buildings + logos (checker category) at most this long, when people/action items exist
+  dark_luma: 22           # brightness of the brightest tenth of the frame (0-255) below this = a dark screen:
+                          # never the opening shot (night matches/keynotes with a lit subject score 60-170)
+  max_dark_s: 2.0         # QC warns above this many seconds of dark footage
+  max_nonofficial_clip_s: 6.0  # one stretch of non-official footage (news/wire/creator/fan) at most this long
+  max_source_share: 0.50  # footage from one non-official outlet at most this share, when other sources exist
+  max_match_run: 3        # more match/event clips in a row than this, none narrated, look like a highlights package
+  max_upscale_warn: 3.0   # QC warns when a shot enlarges its source more than this (stack panels and contain too;
+                          # half of past reels reach 2.8x because sources up to render.contain_upscale fill the frame)
+  max_upscale_fail: 4.0   # ... and fails above this (blocky)
+  max_boxed_share: 0.45   # QC warns when contain/split-screen shots fill more than this
+  max_subject_lost: 0.25  # QC warns when a clip's tracked subject is outside the crop for more of a shot
+
 audio:
   music: true         # music bed under the voice, ducked while words are spoken
   music_dir: assets/music   # optional licensed tracks: assets/music/<theme>/*.mp3|wav (else a generated bed)
