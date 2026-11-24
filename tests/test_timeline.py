@@ -99,3 +99,29 @@ def test_cue_bounds_cuts_media_when_named():
     g = {"cues": [{"media": "m1"}, {"media": "m2", "anchor": "MacBook"}]}
     assert timeline.cue_bounds(g, 0, ws, 0.0, 5.0) == [("m1", 0.0, 2.9), ("m2", 2.9, 5.0)]
     assert timeline.cue_bounds({}, 0, ws, 0.0, 5.0) is None
+
+# ------------------------------------------------------------------ framing and repeats
+def test_repeated_photo_becomes_a_relevant_other_item_or_one_longer_shot():
+    media = {"m1": {"kind": "image", "shot": "Sensex board"}, "m2": {"kind": "image", "shot": "Bank stocks fall"},
+             "m3": {"kind": "image", "shot": "Cricket stadium"}, "m4": {"kind": "image", "shot": "Bank tower",
+                                                                       "blocked": True}}
+    plan = [("m1", 0.0, 2.0, 0, 3), ("m1", 2.0, 4.0, 1, 3), ("m1", 4.0, 6.0, 2, 3)]
+    out = timeline._vary(plan, media, "Bank shares dragged the market", [], {})
+    assert [p[0] for p in out] == ["m1", "m2", "m1"]          # relevant, unblocked alternate; never m3/m4
+    merged = timeline._vary(plan[:2], {"m1": media["m1"]}, "Bank shares", [], {})
+    assert merged == [("m1", 0.0, 4.0, 0, 2)]                 # nothing relevant: one continuous move
+
+
+def test_small_sources_are_not_blown_up_and_clips_are_framed_on_their_subject():
+    small = {"kind": "image", "path": "a.jpg", "aspect": 1.5, "px": [1200, 800], "focus": [0.5, 0.4]}
+    tiny = {**small, "px": [480, 320]}
+    big = {**small, "px": [3000, 2000]}
+    punch = timeline._variant(small, 1, 0, 2.0, 3)
+    assert punch["fit"] == "cover" and max(punch["zoom"]) * timeline._upscale(small) <= 2.5 + 1e-6
+    assert timeline._variant(big, 1, 0, 2.0, 3)["zoom"] == [1.28, 1.36]
+    assert timeline._variant(tiny, 0, 0, 2.0, 1)["fit"] == "contain"
+    clip = {"kind": "clip", "path": "b.mp4", "duration": 8, "aspect": 16 / 9, "px": [1920, 1080], "focus": [0.8, 0.4]}
+    v = timeline._variant(clip, 0, 0, 2.0, 1)
+    assert v["kind"] == "video" and v["fit"] == "cover" and v["pos"][0] > 0.8   # crop follows the subject
+    assert timeline._variant({**clip, "graphic": True}, 0, 0, 2.0, 1)["fit"] == "contain"
+    assert timeline._variant({**clip, "px": [320, 240], "aspect": 4 / 3}, 0, 0, 2.0, 1)["fit"] == "contain"

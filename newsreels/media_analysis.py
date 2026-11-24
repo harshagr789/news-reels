@@ -79,7 +79,7 @@ def analyze_image(path: Path, text_hint: str = "", img=None) -> dict:
     score, white = graphic_score(small)
     return {"faces": [[round(float(v), 4) for v in f] for f in faces], "focus": [round(float(fx), 3), round(float(fy), 3)],
             "graphic": is_graphic(score, white, text_hint), "score": round(score, 3), "white": round(white, 3),
-            "aspect": round(w / h, 3)}
+            "aspect": round(w / h, 3), "px": [int(w), int(h)]}
 
 
 def analyze_clip(path: Path, text_hint: str = "") -> dict:
@@ -97,5 +97,4 @@ def analyze_clip(path: Path, text_hint: str = "") -> dict:
         img = None
     a = analyze_image(path, text_hint, img=img) if img is not None else \
         {"faces": [], "focus": [0.5, 0.5], "graphic": bool(GRAPHIC_WORDS.search(text_hint)), "score": None}
-    a["focus"] = [0.5, 0.5]  # clips are already cut to 9:16 by the media agent
     return a

@@ -75,18 +75,52 @@ def media_index(story: Story) -> list[dict]:
                       "credit": c.get("credit", ""), "rights": c.get("rights", "third_party"),
                       "width": c.get("w", 0), "height": c.get("h", 0), "source_url": c.get("url", "")})
     for c in st.get("clips", []):
-        p = c.get("vertical") or c["path"]
-        if not (f / p).exists():
-            continue
-        items.append({"kind": "clip", "path": f"{rel}/{p}", "shot": c["shot"], "why": c.get("why", ""),
-                      "credit": c.get("channel", ""), "rights": c.get("rights", "official"),
-                      "duration": round(float(c["end"]) - float(c["start"]), 2), "vertical": bool(c.get("vertical")),
-                      "source_url": c.get("source_url", "")})
+        it = _clip_item(f, rel, c, c.get("shot", ""), c.get("channel", ""), c.get("rights", "official"))
+        if it:
+            items.append(it)
+    if not items:
+        items = _manifest_items(f, rel)
     for i, it in enumerate(items, 1):
         it["id"] = f"m{i:02d}"
     _annotate(story, items)
     write_json(story.p("media_index.json"), items)
     return items
+
+
+def _clip_item(f: Path, rel: str, c: dict, shot: str, credit: str, rights: str) -> dict | None:
+    """A kept clip. The original (landscape) cut is preferred: the reel reframes it around its subject, which
+    beats the media agent's fixed centre crop; the 9:16 copy is the fallback."""
+    p = next((x for x in (c.get("path"), c.get("vertical")) if x and (f / x).exists()), None)
+    if not p:
+        return None
+    return {"kind": "clip", "path": f"{rel}/{p}", "shot": shot or c.get("why", "").split(":")[0],
+            "why": c.get("why", ""), "credit": credit, "rights": rights,
+            "duration": round(float(c["end"]) - float(c["start"]), 2), "vertical": p == c.get("vertical"),
+            "source_url": c.get("source_url", "")}
+
+
+def _manifest_items(f: Path, rel: str) -> list[dict]:
+    """Fallback when the agent's work state lost its kept list (seen when a follow-up restarted the
+    workspace): `nm finish` already wrote every saved photo and clip to manifest.json."""
+    out = []
+    for a in (read_json(f / "manifest.json", {}) or {}).get("assets", []):
+        if a.get("status") != "saved":
+            continue
+        reason = str(a.get("reason", ""))
+        shot = (a.get("scores") or {}).get("shot") or reason.split(":")[0] or a.get("title", "")
+        why = reason.split(":", 1)[1].strip() if ":" in reason else reason
+        if a.get("kind") == "image":
+            if a.get("path") and (f / a["path"]).exists():
+                out.append({"kind": "image", "path": f"{rel}/{a['path']}", "shot": shot, "why": why,
+                            "credit": a.get("credit", ""), "rights": a.get("rights", "third_party"),
+                            "width": a.get("width", 0), "height": a.get("height", 0),
+                            "source_url": a.get("url", "")})
+            continue
+        for c in a.get("clips") or []:
+            it = _clip_item(f, rel, c, "", a.get("credit", ""), a.get("rights", "official"))
+            if it:
+                out.append(it)
+    return out
 
 
 def _annotate(story: Story, items: list[dict]) -> None:
@@ -103,7 +137,7 @@ def _annotate(story: Story, items: list[dict]) -> None:
                 cache[key] = (analyze_image if it["kind"] == "image" else analyze_clip)(p, hint)
             except Exception as e:  # noqa: BLE001 - analysis is an enhancement, never a blocker
                 cache[key] = {"faces": [], "focus": [0.5, 0.45], "graphic": False, "error": str(e)[:120]}
-        it.update({k: cache[key].get(k) for k in ("faces", "focus", "graphic", "aspect")})
+        it.update({k: cache[key].get(k) for k in ("faces", "focus", "graphic", "aspect", "px")})
         it["blocked"] = _blocked(it)
     write_json(cache_p, cache)
 

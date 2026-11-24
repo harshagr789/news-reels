@@ -119,8 +119,24 @@ def _face_warnings(m: dict, crop: dict, scale: float) -> list[str]:
     return sorted(set(out))
 
 
-def _variant(m: dict | None, v: int, n: int, dur: float, block: int) -> dict:
-    """Shot description for media `m`; v = which of `block` consecutive shots of the same item this is."""
+def _upscale(m: dict) -> float:
+    """How much a cover crop to 1080x1920 enlarges the source (1 = native pixels); 1 when the size is unknown."""
+    w, h = (m.get("px") or [m.get("width") or 0, m.get("height") or 0])[:2]
+    return max(W / w, H / h) if w and h else 1.0
+
+
+def _zoom_cap(zoom: list[float], m: dict, cap: float) -> list[float]:
+    """Keep zoom from pushing a small source past `cap` times its native size (soft, blocky frames)."""
+    zmax = max(1.0, math.floor(cap / _upscale(m) * 1000) / 1000)
+    z0, z1 = (round(min(z, zmax), 3) for z in zoom)
+    return [z0, z1]
+
+
+def _variant(m: dict | None, v: int, n: int, dur: float, block: int, cap: float = 2.5,
+             contain_at: float = 3.2) -> dict:
+    """Shot description for media `m`; v = which of `block` consecutive shots of the same item this is.
+    `cap`: largest enlargement zooms may reach; `contain_at`: sources that would need more than this just to
+    fill the frame are shown whole on a blurred backdrop instead."""
     if not m:
         return {"kind": "card", "src": None, "credit": "", "zoom": [1.0, 1.06], "origin": [0.5, 0.5]}
     base = {"src": m["path"], "credit": m.get("credit", ""), "rights": m.get("rights", ""),
@@ -128,14 +144,19 @@ def _variant(m: dict | None, v: int, n: int, dur: float, block: int) -> dict:
     if m["kind"] == "clip":
         clip_len = float(m.get("duration") or 8)
         trim = round(min(max(0.0, clip_len - dur), clip_len * v / max(1, block)), 2)
-        return {**base, "kind": "video", "trim": trim, "loop": clip_len - trim < dur, "clipLen": clip_len,
-                "zoom": [1.0, 1.06] if v % 2 == 0 else [1.32, 1.38], "origin": [0.5, 0.42], "fit": "cover"}
-    if m.get("graphic") or (m.get("aspect") or 1) > 2.4:
-        # charts, screenshots, panoramas: show all of it on a blurred backdrop
+        vid = {**base, "kind": "video", "trim": trim, "loop": clip_len - trim < dur, "clipLen": clip_len}
+        if m.get("graphic") or _upscale(m) > contain_at:
+            # screen recordings, charts and tiny sources: the whole frame, readable, over a blurred copy
+            return {**vid, "fit": "contain", "zoom": [1.0, 1.03], "origin": [0.5, 0.42]}
+        crop = _crop(m)
+        zoom = _zoom_cap([1.0, 1.06] if v % 2 == 0 else [1.32, 1.38], m, cap)
+        return {**vid, "fit": "cover", "pos": crop["pos"], "origin": crop["origin"], "zoom": zoom}
+    if m.get("graphic") or (m.get("aspect") or 1) > 2.4 or _upscale(m) > contain_at:
+        # charts, screenshots, panoramas, small photos: show all of it on a blurred backdrop
         return {**base, "kind": "image", "fit": "contain", "zoom": [1.0, 1.05], "origin": [0.5, 0.42]}
     crop = _crop(m)
     style = ["push", "punch", "pan"][v % 3] if block > 1 else ["push", "pan"][n % 2]
-    zoom = {"push": [1.03, 1.13], "punch": [1.28, 1.36], "pan": [1.08, 1.08]}[style]
+    zoom = _zoom_cap({"push": [1.03, 1.13], "punch": [1.28, 1.36], "pan": [1.08, 1.08]}[style], m, cap)
     shot = {**base, "kind": "image", "fit": "cover", "pos": crop["pos"], "origin": crop["origin"], "zoom": zoom,
             "style": style}
     if style == "pan":
@@ -143,9 +164,55 @@ def _variant(m: dict | None, v: int, n: int, dur: float, block: int) -> dict:
             p = crop["pos"][0]
             shot["panX"] = [round(max(0, p - 0.18), 3), round(min(1, p + 0.18), 3)]
         else:
-            shot["zoom"] = [1.14, 1.04]
+            shot["zoom"] = _zoom_cap([1.14, 1.04], m, cap)
     shot["faceWarnings"] = _face_warnings(m, crop, max(shot["zoom"]))
     return shot
+
+
+def _words(t: str) -> set[str]:
+    return {w.rstrip("s") for w in re.findall(r"[a-z0-9]+", str(t).lower()) if len(w) > 3}
+
+
+def _alternate(media: dict, text: str, avoid: set[str], uses: dict[str, int], max_uses: int) -> str | None:
+    """Another usable item whose description shares words with what is being said; clips first, then the
+    least used. None when nothing relevant is left."""
+    said = _words(text)
+    best, key = None, None
+    for mid, m in media.items():
+        if mid in avoid or m.get("blocked") or uses.get(mid, 0) >= max_uses:
+            continue
+        overlap = len(said & _words(f"{m.get('shot', '')} {m.get('why', '')}"))
+        if not overlap:
+            continue
+        k = (overlap, m["kind"] == "clip", -uses.get(mid, 0))
+        if key is None or k > key:
+            best, key = mid, k
+    return best
+
+
+def _vary(plan: list[tuple], media: dict, text: str, prev: list[str], uses: dict[str, int],
+          max_uses: int = 2, max_still: float = 4.0) -> list[tuple]:
+    """No back-to-back re-zooms of one photo: the repeat becomes another relevant item, or (when nothing fits)
+    the two shots merge into one longer, continuous move. `prev` = media of the shots already placed."""
+    out: list[tuple] = []
+    for mid, b0, b1, v, block in plan:
+        last = out[-1][0] if out else (prev[-1] if prev else None)
+        m = media.get(mid)
+        if mid == last and m and m["kind"] == "image":
+            recent = {x[0] for x in out[-2:]} | set(prev[-2:]) | {mid}
+            alt = _alternate(media, text, recent, uses, max_uses)
+            if alt:
+                out.append((alt, b0, b1, 0, 1))
+                uses[alt] = uses.get(alt, 0) + 1
+                continue
+            if out and b1 - out[-1][1] <= max_still:
+                p = out[-1]
+                out[-1] = (p[0], p[1], b1, p[3], max(1, p[4] - 1))
+                continue
+        if mid != last:
+            uses[mid] = uses.get(mid, 0) + 1
+        out.append((mid, b0, b1, v, block))
+    return out
 
 
 def _fresh(story: Story, hours: float) -> bool:
@@ -255,6 +322,7 @@ def build_timeline(story: Story) -> dict:
         seg_starts.append(0.0 if i == 0 else (max(seg_starts[-1], first - 0.05) if first is not None
                                               else seg_starts[-1]))
     segments, shots, warnings = [], [], []
+    uses: dict[str, int] = {}
     for i, g in enumerate(script["segments"]):
         start = seg_starts[i]
         end = seg_starts[i + 1] if i + 1 < len(seg_starts) else narration_end + 0.2
@@ -273,8 +341,13 @@ def build_timeline(story: Story) -> dict:
             owner = [ids[min(len(ids) - 1, j * len(ids) // k)] for j in range(k)]  # contiguous blocks per id
             plan = [(owner[j], bounds[j], bounds[j + 1], owner[:j].count(owner[j]), owner.count(owner[j]))
                     for j in range(k)]
+        plan = _vary(plan, media, f"{g.get('onscreen', '')} {g['text']}", [sh["media"] for sh in shots], uses,
+                     max_uses=int(s.get("render.max_photo_uses", 2)),
+                     max_still=min(float(s.get("render.max_still_s", 4.0)), float(s.get("render.qc_max_shot_s", 4.0))))
         for j, (mid, b0, b1, v, block) in enumerate(plan):
-            sh = _variant(media.get(mid) if mid != "card" else None, v, len(shots), b1 - b0, block)
+            sh = _variant(media.get(mid) if mid != "card" else None, v, len(shots), b1 - b0, block,
+                          cap=float(s.get("render.max_upscale", 2.5)),
+                          contain_at=float(s.get("render.contain_upscale", 3.2)))
             if sh.get("fit") == "contain" and isinstance(g.get("stat"), dict):
                 sh["compact"] = True  # keep the whole chart above the stat card
             sh.update({"start": round(b0, 3), "end": round(b1, 3), "seg": i, "media": mid,

@@ -133,11 +133,27 @@ const ShotLayer: React.FC<{shot: Shot; brand: Brand; first: boolean; punchAmt: n
   if (shot.kind === 'video') {
     const startFrom = Math.round((shot.trim || 0) * fps);
     const len = Math.max(15, Math.round(((shot.clipLen || 10) - (shot.trim || 0)) * fps));
+    const loop = (el: React.ReactElement) => (shot.loop ? <Loop durationInFrames={len}>{el}</Loop> : el);
+    if (shot.fit === 'contain') {
+      // screen recordings, charts and low-resolution sources: the whole frame over a blurred copy
+      return (
+        <AbsoluteFill style={{opacity}}>
+          {loop(<OffthreadVideo src={src} muted startFrom={startFrom} style={{width: '100%', height: '100%',
+            objectFit: 'cover', filter: 'blur(40px) brightness(0.5)', transform: 'scale(1.25)'}} />)}
+          <AbsoluteFill style={{display: 'flex', justifyContent: 'center', alignItems: 'center',
+            transform: `scale(${zoom})`}}>
+            {loop(<OffthreadVideo src={src} muted startFrom={startFrom}
+              style={{width: '100%', height: 'auto', maxHeight: '100%', objectFit: 'contain'}} />)}
+          </AbsoluteFill>
+        </AbsoluteFill>
+      );
+    }
+    const [vx, vy] = shot.pos || [0.5, 0.5];
     const video = <OffthreadVideo src={src} muted startFrom={startFrom}
-      style={{width: '100%', height: '100%', objectFit: 'cover'}} />;
+      style={{width: '100%', height: '100%', objectFit: 'cover', objectPosition: `${vx * 100}% ${vy * 100}%`}} />;
     return (
       <AbsoluteFill style={{opacity, transform: `scale(${zoom})`, transformOrigin: origin}}>
-        {shot.loop ? <Loop durationInFrames={len}>{video}</Loop> : video}
+        {loop(video)}
       </AbsoluteFill>
     );
   }

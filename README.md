@@ -61,6 +61,17 @@ python -m newsreels resume runs\<run>                                    # conti
 python -m newsreels status runs\<run>                                    # writes and prints report.md
 ```
 
+Measure visual changes on past reels without re-rendering (`--rebuild` rebuilds the media index and timeline
+with the current code in `runs\_bench\work`; the runs are not changed):
+
+```powershell
+python -m newsreels bench (Get-ChildItem runs -Directory -Filter '2026-*').FullName --rebuild --save after --compare before
+```
+
+It reports, per reel and on average: video share of runtime, reels with no video, distinct visuals, the most
+used item's share, text-card share, back-to-back repeats of one photo, faces cut by the crop, reels enlarged past
+2.5x, and weak openings (card or screenshot).
+
 ## Run folder
 
 ```

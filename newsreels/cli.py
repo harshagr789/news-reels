@@ -223,6 +223,8 @@ def main(argv=None):
     p.set_defaults(fn=cmd_voices)
     from .clips import add_cli as add_clip_cli
     add_clip_cli(sp)
+    from .bench import add_cli as add_bench_cli
+    add_bench_cli(sp)
     a = ap.parse_args(argv)
     a.fn(a)
 

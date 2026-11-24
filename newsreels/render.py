@@ -176,7 +176,14 @@ def _shot_video(story: Story, sh: dict, dur: float, out: Path, fps: int, W: int,
         vf = "vignette=PI/4"
     elif sh["kind"] == "video":
         cmd = ["-stream_loop", "-1", "-ss", f"{sh.get('trim', 0):.2f}", "-i", str(story.p(sh["src"]))]
-        vf = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={fps}"
+        if sh.get("fit") == "contain":
+            vf = (f"split[a][b];[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur=30:5,"
+                  f"eq=brightness=-0.25[bg];[b]scale={W}:{H}:force_original_aspect_ratio=decrease[fg];"
+                  f"[bg][fg]overlay=(W-w)/2:(H-h)/2,fps={fps}")
+        else:
+            px, py = sh.get("pos") or [0.5, 0.5]
+            vf = (f"scale={W}:{H}:force_original_aspect_ratio=increase,"
+                  f"crop={W}:{H}:(iw-{W})*{px}:(ih-{H})*{py},fps={fps}")
     elif sh.get("fit") == "contain":
         cmd = ["-i", str(story.p(sh["src"]))]
         vf = (f"split[a][b];[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur=30:5,"

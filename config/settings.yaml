@@ -126,6 +126,10 @@ render:
   max_duration_s: 39
   max_shot_s: 3.2     # longer stretches are split into extra shots (other media, punch-ins, clip offsets)
   qc_max_shot_s: 4.0  # QC fails a reel with any shot longer than this
+  max_still_s: 4.0    # a photo repeated back to back merges into one continuous shot up to this long
+  max_photo_uses: 2   # an item stands in for a repeated photo only while it has been shown fewer times than this
+  max_upscale: 2.5    # zooms stop where the source would be enlarged more than this (soft, blocky frames)
+  contain_upscale: 3.2  # sources needing more than this just to fill 9:16 are shown whole on a blurred copy
   fresh_hours: 6      # "JUST IN" badge only when the newest source is this recent
   review_agent: true  # an agent looks at a 1-frame-per-second sheet and the heard transcript
   max_revisions: 1    # if the reviewer fails a reel, rewrite the script with its notes this many times
