@@ -38,7 +38,7 @@ def _video(st, segs):
 def test_good_plan_passes(tmp_path):
     st = _story(tmp_path)
     errs, _, _ = _video(st, [
-        {"onscreen": "Reported: Mar 2027", "shots": [{"media": "m1"}, {"media": "m2", "anchor": "iPad"}]},
+        {"onscreen": "iPhone 18 by Mar 2027", "shots": [{"media": "m1"}, {"media": "m2", "anchor": "iPad"}]},
         {"onscreen": "From 64,900", "shots": [{"media": "m1"}, {"media": "m3", "anchor": "cheaper iPhone"}]}])
     assert errs == []
 
@@ -63,7 +63,7 @@ def test_plan_problems_are_caught(tmp_path):
 def test_cards_checked_when_on(tmp_path):
     st = _story(tmp_path, cards=True)
     errs, _, _ = _video(st, [
-        {"onscreen": "Reported: Mar 2027", "shots": [{"media": "m1"}, {"media": "m2", "anchor": "iPad"}]},
+        {"onscreen": "iPhone 18 by Mar 2027", "shots": [{"media": "m1"}, {"media": "m2", "anchor": "iPad"}]},
         {"onscreen": "Spring launch first", "shots": [{"media": "m1"}, {"media": "m2", "anchor": "cheaper"}],
          "cards": [{"type": "price", "title": "Launch price", "anchor": "cheaper",
                     "items": [{"label": "iPhone 17e", "value": "From 64,900", "anchor": "iPhone"}]},
@@ -106,7 +106,7 @@ def test_one_item_filling_the_reel_and_thin_cards(tmp_path):
     st = _story(tmp_path, cards=True, step=2.0)  # a reel-length (36 s) narration
     info = {**INFO, "m6": {"kind": "clip"}}
     write_json(st.p("video.json"), {"segments": [
-        {"onscreen": "Reported: Mar 2027", "shots": [{"media": "m1"}, {"media": "m2", "anchor": "iPhone"}],
+        {"onscreen": "iPhone 18 by Mar 2027", "shots": [{"media": "m1"}, {"media": "m2", "anchor": "iPhone"}],
          "cards": [{"type": "list", "title": "RAM", "items": [{"label": "Working memory"}]}]},
         {"onscreen": "Spring first", "shots": [{"media": "m2"}, {"media": "m1", "anchor": "iPhone"}]}]})
     errs, _, _ = video.check_video(st, info)

@@ -147,12 +147,18 @@ def hook_fit(m: dict, event: date | None, markets: bool = False) -> bool:
 
 
 def hook_text_problem(onscreen: str) -> str | None:
-    """A hook headline that is only a date ("24 Nov 2026") says nothing about the news (it is also the cover)."""
+    """A hook headline that is only a date ("24 Nov 2026", "Launched 23 November") says nothing about the news
+    (it is also the cover headline)."""
     ws = re.findall(r"[A-Za-z0-9]+", str(onscreen or ""))
-    if ws and all(DATE_WORDS.match(w) for w in ws) and any(re.search(r"\d", w) for w in ws):
+    if ws and all(DATE_WORDS.match(w) or STATUS_WORDS.match(w) for w in ws) and any(re.search(r"\d", w) for w in ws):
         return (f"the hook headline '{onscreen}' is only a date; say the news in 2-5 words (who did what, the "
                 "score, the number); it is also the cover headline")
     return None
+
+
+STATUS_WORDS = re.compile(r"^(launched|launches|announced|reported|confirmed|released|opened|opens|started|starts|"
+                          r"begins?|began|ends?|ended|set|due|expected|scheduled|today|tomorrow|tonight|now|live|"
+                          r"updated?)$", re.I)
 
 
 # ------------------------------------------------------------------ people named in a line

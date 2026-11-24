@@ -67,7 +67,7 @@ One entry per script segment, in the same order:
 ```json
 {
   "segments": [
-    {"onscreen": "Reported: Feb/Mar 2027", "facts": ["F2"],
+    {"onscreen": "iPhone 18 + iPad by March", "facts": ["F2"],
      "shots": [{"media": "m06"}, {"media": "m04", "anchor": "iPhones"}, {"media": "m05", "anchor": "iPad"}]},
     {"onscreen": "A20 chip, 9GB RAM", "facts": ["F9"],
      "shots": [{"media": "m04"}, {"media": "m06", "anchor": "battery"}]}
