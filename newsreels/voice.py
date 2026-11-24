@@ -1,7 +1,7 @@
 """Step 4a/4b: narration with word timings. Caption text is always the script's own words; the TTS
 engine only supplies timing.
 
-Providers: `kokoro` (open-source Kokoro model run locally; whole script in one take, word timing from
+Providers: `elevenlabs` (ElevenLabs API, one take; word timing from Whisper; a ready-made take can be dropped in as\naudio/voice_external.*), `kokoro` (open-source Kokoro model run locally; whole script in one take, word timing from
 Whisper), `sarvam` (Bulbul via api.sarvam.ai; one request per script segment, word timing from an
 offline alignment), `edge` (Edge neural voices with engine word boundaries), `sapi` (offline)."""
 from __future__ import annotations
@@ -73,6 +73,74 @@ def _sapi(text: str, out_wav: Path) -> None:
           f"$s.SetOutputToWaveFile('{out_wav}'); $s.Speak([Console]::In.ReadToEnd()); $s.Dispose()")
     subprocess.run(["powershell", "-NoProfile", "-Command", ps], input=text, text=True, check=True,
                    capture_output=True)
+
+
+# ------------------------------------------------------------------ ElevenLabs
+ELEVENLABS_URL = "https://api.elevenlabs.io/v1/text-to-speech/{voice}"
+
+
+def elevenlabs_config() -> dict:
+    cfg = {"voice_id": "eUKPwd15VeaPJ9bDZ6iM", "voice_name": "Adarsh - Calm, Captivating and Versatile",
+           "model": "eleven_multilingual_v2", "stability": 0.5, "similarity_boost": 0.75, "style": 0.0, "speed": 1.0}
+    cfg.update(load_settings().get("voice.elevenlabs", {}) or {})
+    return cfg
+
+
+def _elevenlabs_key() -> str:
+    key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
+    if not key and os.name == "nt":  # set with `setx` after this terminal started
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
+                key = str(winreg.QueryValueEx(k, "ELEVENLABS_API_KEY")[0]).strip()
+        except OSError:
+            key = ""
+    return key
+
+
+def elevenlabs_audio(text: str, cache_dir: Path) -> Path:
+    """The whole narration in one take with the configured ElevenLabs voice. Cached by (settings, text), so the
+    script's length check and the voice stage pay once."""
+    cfg = elevenlabs_config()
+    ident = json.dumps([cfg["voice_id"], cfg["model"], cfg["stability"], cfg["similarity_boost"], cfg["style"],
+                        cfg["speed"], text], ensure_ascii=False)
+    p = cache_dir / f"elevenlabs_{hashlib.sha1(ident.encode()).hexdigest()[:16]}.mp3"
+    if p.exists():
+        return p
+    key = _elevenlabs_key()
+    if not key:
+        raise TTSError("ELEVENLABS_API_KEY is not set (run: setx ELEVENLABS_API_KEY \"<key>\")")
+    body = {"text": text, "model_id": cfg["model"],
+            "voice_settings": {"stability": cfg["stability"], "similarity_boost": cfg["similarity_boost"],
+                               "style": cfg["style"], "speed": cfg["speed"]}}
+    for attempt in range(3):
+        try:
+            r = requests.post(ELEVENLABS_URL.format(voice=cfg["voice_id"]), json=body, timeout=120,
+                              params={"output_format": "mp3_44100_128"},
+                              headers={"xi-api-key": key, "Content-Type": "application/json"})
+        except requests.RequestException as e:
+            if attempt == 2:
+                raise TTSError(f"ElevenLabs unreachable: {e}") from e
+            time.sleep(2 * (attempt + 1))
+            continue
+        if r.status_code == 200:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_suffix(".part")
+            tmp.write_bytes(r.content)
+            os.replace(tmp, p)
+            return p
+        if r.status_code in (429, 500, 502, 503) and attempt < 2:
+            time.sleep(5 * (attempt + 1))
+            continue
+        raise TTSError(f"ElevenLabs HTTP {r.status_code}: {r.text[:200]}")
+    raise TTSError("ElevenLabs failed after retries")
+
+
+def external_voice(ad: Path) -> Path | None:
+    """A narration recorded elsewhere for this exact script (e.g. made in ElevenLabs' app): audio/voice_external.*
+    with an audio extension. audio/voice_external.json may name the voice."""
+    found = sorted(p for p in ad.glob("voice_external.*") if p.suffix.lower() in (".mp3", ".wav", ".m4a", ".flac", ".ogg"))
+    return found[0] if found else None
 
 
 # ------------------------------------------------------------------ Kokoro (local, open-source)
@@ -630,6 +698,8 @@ def measure(script: dict, cache_dir: Path | None = None, theme: str | None = Non
                     return sum(ffprobe_duration(x) for x in parts) + gap * (len(parts) - 1)
                 if p == "kokoro":
                     return ffprobe_duration(kokoro_wav(spoken_text(script), cache_dir or Path(td)))
+                if p == "elevenlabs":
+                    return ffprobe_duration(elevenlabs_audio(spoken_text(script), cache_dir or Path(td)))
                 if p == "edge":
                     out = Path(td) / "probe.mp3"
                     asyncio.run(_edge(spoken_text(script), *_edge_cfg(), out))
@@ -653,9 +723,20 @@ def make_voice(story: Story) -> dict:
     tokens = script_tokens(script)
     theme = story_theme(story.spec)
     used, voice_id, errors = None, "", []
-    for p in provider_order():
+    ext = external_voice(ad)
+    order = ["external"] + provider_order() if ext else provider_order()
+    for p in order:
         try:
-            if p == "sarvam":
+            if p == "external":
+                raw = ext
+                timing = ("engine", whisper_words(raw))  # a recogniser times the script's words in it
+                voice_id = str(read_json(ad / "voice_external.json", {}).get("voice") or f"external / {ext.name}")
+            elif p == "elevenlabs":
+                ec = elevenlabs_config()
+                raw = elevenlabs_audio(text, ad / "cache")
+                timing = ("engine", whisper_words(raw))
+                voice_id = f"elevenlabs / {ec['voice_name']} / {ec['model']}"
+            elif p == "sarvam":
                 cfg = sarvam_config(theme)
                 parts = sarvam_segments(script, ad / "cache", theme)
                 raw = ad / "voice_raw.wav"

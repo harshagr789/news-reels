@@ -168,3 +168,21 @@ def test_kokoro_reads_the_whole_script_in_one_take(tmp_path, monkeypatch):
     assert res["provider"] == "kokoro" and "af_heart" in res["voice"] and res["timing"] == "engine"
     ws = read_json(st.p("audio", "words.json"))["words"]
     assert [w["seg"] for w in ws][-1] == 2 and all(a["start"] <= b["start"] for a, b in zip(ws, ws[1:]))
+
+
+def test_external_take_is_used_and_elevenlabs_needs_a_key(tmp_path, monkeypatch):
+    d = tmp_path / "run" / "stories" / "01_x"
+    write_json(d / "story.json", {"title": "x"})
+    write_json(d / "script.json", SCRIPT)
+    st = Story(d)
+    st.p("audio").mkdir(parents=True)
+    st.p("audio", "voice_external.mp3").write_bytes(_wav(3.0))
+    write_json(st.p("audio", "voice_external.json"), {"voice": "elevenlabs / Adarsh"})  # metadata, not audio
+    monkeypatch.setattr(voice, "provider_order", lambda: ["elevenlabs", "sapi"])
+    monkeypatch.setattr(voice, "whisper_words", lambda p: [{"text": w, "start": i * 0.2, "end": i * 0.2 + 0.15}
+                                                            for i, w in enumerate(voice.spoken_text(SCRIPT).split())])
+    res = voice.make_voice(st)
+    assert res["provider"] == "external" and res["voice"] == "elevenlabs / Adarsh"
+    monkeypatch.setattr(voice, "_elevenlabs_key", lambda: "")
+    with pytest.raises(voice.TTSError, match="ELEVENLABS_API_KEY is not set"):
+        voice.elevenlabs_audio("hi", tmp_path)

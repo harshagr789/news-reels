@@ -69,9 +69,17 @@ voice:
   # One natural narrator for every reel, read in a single take at normal speed. Samples to compare:
   # runs/_voices/2026-11-20_natural/ (switch with edge.voice; Indian English: en-IN-NeerjaExpressiveNeural,
   # en-IN-NeerjaNeural, en-IN-PrabhatNeural; US/UK: en-US-AndrewMultilingualNeural, en-GB-RyanNeural ...)
-  provider: kokoro    # kokoro (local open-source model, free) | sarvam (Bulbul, needs SARVAM_API_KEY with credits) | edge | sapi
-  fallback: edge      # used when the provider fails (no key, no credits); null = only sapi
+  provider: elevenlabs  # elevenlabs (needs ELEVENLABS_API_KEY) | kokoro (local, free) | sarvam | edge | sapi
+  fallback: kokoro    # used when the provider fails (no key, no credits); null = only sapi
   loudness_lufs: -14
+  elevenlabs:         # https://elevenlabs.io/docs/api-reference/text-to-speech/convert
+    voice_id: eUKPwd15VeaPJ9bDZ6iM   # Adarsh - Calm, Captivating and Versatile (Indian English, male)
+    voice_name: Adarsh - Calm, Captivating and Versatile
+    model: eleven_multilingual_v2
+    stability: 0.5
+    similarity_boost: 0.75
+    style: 0.0
+    speed: 1.0
   kokoro:             # https://github.com/thewh1teagle/kokoro-onnx; samples: runs/_voices/2026-11-20_kokoro/
     model: assets/tts/kokoro/kokoro-v1.0.onnx
     voices: assets/tts/kokoro/voices-v1.0.bin
