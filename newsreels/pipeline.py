@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from . import articles, media, qc, render, search, timeline, voice
+from . import articles, media, qc, render, search, timeline, video, voice
 from .agent import run_agent, skill_text
 from .config import ROOT, load_settings
 from .state import Story
@@ -20,7 +20,7 @@ from .themes import story_theme
 from .util import fingerprint, now_iso, read_json, slug, write_json
 from .validate import check_dossier, check_script, check_stories
 
-STORY_STAGES = ["research", "media", "script", "voice", "timeline", "render", "qc"]
+STORY_STAGES = ["research", "media", "script", "voice", "video", "timeline", "render", "qc"]
 _print_lock = threading.Lock()
 
 
@@ -335,11 +335,17 @@ def process_story(story: Story, log: Logger, sems: dict, start: str = "research"
                    [story.p("script.json")], str(s.get("script"))),  # new writing rules mean a new script
         "voice": (lambda: voice.make_voice(story), [story.p("script.json")], [story.p("audio", "words.json")],
                   str(s.get("voice")) + story_theme(story.spec)),
+        # the picture is planned after the voice: cuts land on spoken words; text cards only when opted in
+        "video": (lambda: video.make_video(story, log),
+                  [story.p("script.json"), story.p("audio", "words.json"), story.p("media_index.json"),
+                   story.p("dossier.json"), ROOT / ".github" / "skills" / "reel-director"],
+                  [], str(s.get("video")) + str(video.cards_enabled(story))),
         "timeline": (lambda: _timeline_summary(timeline.build_timeline(story)),
                      [story.p("script.json"), story.p("audio", "words.json"), story.p("media_index.json"),
-                      ROOT / "newsreels" / "timeline.py"],
+                      story.p("video.json"), ROOT / "newsreels" / "timeline.py", ROOT / "newsreels" / "video.py"],
                      [story.p("timeline.json")],
-                     str(s.get("brand")) + str(s.get("render")) + str(s.get("audio")) + story_theme(story.spec)),
+                     str(s.get("brand")) + str(s.get("render")) + str(s.get("audio")) + story_theme(story.spec)
+                     + str(video.cards_enabled(story))),
         "render": (lambda: do_render(story, log, engine), [story.p("timeline.json"), remotion_src,
                                                            ROOT / "newsreels" / "render.py"], [], str(engine)),
         "qc": (lambda: do_qc(story, log, review), [story.p("render")], [], str(review)),
@@ -425,7 +431,8 @@ def _maybe_revise(story: Story, log: Logger, sems: dict, engine: str | None, rev
 def _timeline_summary(tl: dict) -> dict:
     lens = [sh["end"] - sh["start"] for sh in tl["shots"][:-1]] or [0]
     return {"segments": len(tl["segments"]), "shots": len(tl["shots"]), "longest_shot_s": round(max(lens), 2),
-            "stats": sum(1 for g in tl["segments"] if g.get("stat")), "badge": tl.get("badge") or None,
+            "stats": sum(1 for g in tl["segments"] if g.get("stat")), "cards": len(tl.get("visuals") or []),
+            "badge": tl.get("badge") or None,
             "music": (tl.get("music") or {}).get("label"), "warnings": tl.get("warnings") or []}
 
 

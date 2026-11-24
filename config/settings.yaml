@@ -17,7 +17,7 @@ scout:
 agents:
   cli: copilot      # GitHub Copilot CLI, run non-interactively (copilot -p)
   model: null       # null = Copilot CLI default
-  timeout_min: {scout: 15, research: 25, media: 45, script: 10, editor: 6, review: 6}
+  timeout_min: {scout: 15, research: 25, media: 45, script: 10, editor: 6, video: 8, review: 6}
 
 concurrency:        # how many stories may be in each stage at once
   research: 3
@@ -64,6 +64,11 @@ script:
                      NATO, BCCI, UPI, TV, F1, GPT, OK, FIFA, NFL, NBA, CBI, IIT, DRS, LBW, MPs, CEOs]
   banned_words: [tough, brutal, shocking, historic, massive, huge, slammed, blasted, stunning, explosive,
                  bombshell, outrage, destroyed, epic, insane]
+
+video:                # the picture is planned after the voice (reel-director agent -> video.json)
+  director: true      # false = use the script's own on-screen text and media, split evenly
+  cards: false        # animated text cards (lists, timelines, prices); turn on per story with `nr cards <story>`
+  max_attempts: 3     # director -> fix rounds before falling back to the script's plan
 
 voice:
   # One natural narrator for every reel, read in a single take at normal speed. Samples to compare:

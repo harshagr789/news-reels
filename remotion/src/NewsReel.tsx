@@ -15,6 +15,7 @@ import {
 import type {Brand, Caption, Segment, Shot, Stat, Timeline} from './types';
 import {BODY, HEAD} from './fonts';
 import {PlainCaption, PlainEndCard, PlainHeadline, PlainSources, PlainStat, PlainTopBar} from './Plain';
+import {VisualLayer} from './Visuals';
 
 export {BODY, HEAD};
 
@@ -43,6 +44,15 @@ export const NewsReel: React.FC<Timeline> = (t) => {
         );
       })}
       <Shade />
+      {(t.visuals || []).map((v, i) => {
+        const from = f(v.start);
+        return (
+          <Sequence key={`v${i}`} from={from} durationInFrames={Math.max(1, Math.min(endFrame, f(v.end)) - from)}
+            layout="absolute-fill">
+            <VisualLayer v={v} brand={t.brand} />
+          </Sequence>
+        );
+      })}
       {t.segments.map((seg, i) => {
         const from = f(seg.start);
         const dur = Math.max(1, Math.min(endFrame, f(seg.end)) - from);

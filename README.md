@@ -26,9 +26,11 @@ area ──► 1a SCOUT ──► stories.json (3 picks + reserves)
                    3  SCRIPT    agent: plan (angle, stake, 3 scored hooks) -> script.json, checked against
                                 the dossier; editor agent fact-checks every claim and scores it (2 rounds)
                    4a VOICE     Sarvam Bulbul per segment (+ Vosk word timing) or edge-tts, -14 LUFS
-                   4b TIMELINE  timeline.json: segments, media, onscreen text, caption chunks
-                   4c RENDER    Remotion template (ffmpeg fallback) -> render/reel.mp4
-                   4d QC        duration, resolution, black frames, loudness, contact sheet, reviewer agent
+                   4b VIDEO     agent: plans the picture on the voiced words -> video.json (shots cut
+                                on spoken words, headlines that add to the voice; text cards opt-in)
+                   4c TIMELINE  timeline.json: segments, media, onscreen text, caption chunks
+                   4d RENDER    Remotion template (ffmpeg fallback) -> render/reel.mp4
+                   4e QC        duration, resolution, black frames, loudness, contact sheet, reviewer agent
 ```
 
 If a story fails at any stage (too few sources, invalid script after retries...), the worker drops
@@ -41,6 +43,7 @@ it and takes the next reserve story, so a run still ends with the number of reel
 | media | yes | `nm ...` (news-media-agent tools) | `media/`, `media_index.json` | supervisor: 4+ kept photos/clips and `finish` called, else up to 2 follow-ups naming the uncovered shots (asks for official clips when material is thin) |
 | script | yes, plus the editor | `nr dossier/media/check-script` | `script.json`, `edit.json` | `nr dossier` adds a `brief`: theme (the run's area wins when the scout's label belongs to another voice group), scout angle, freshness, sensitivity, the ending to use (rotates per theme: question, prediction, next date, twist; sensitive stories always end on the next step) and recent hooks and endings. Gates: a `plan` (angle, viewer stake, 3 scored hooks), 48-70 words, no time words ("just", "hours later") without a fact or fresh sources, no loaded adjectives (`script.banned_words`), no initials outside `script.allowed_initials` or the pronunciations, no "3-1" or "252/8" in the narration, no headline-style hook ("X just ..."), no hook or ending that starts like a recent reel, no "Should ...?" or "YOUR TAKE?", plus the number, attribution and media rules. Then the narration is synthesized and measured (19-24 s). Then the `reel-editor` agent marks every claim SUPPORTED, OVERCLAIM, UNSUPPORTED or UNATTRIBUTED and scores 8 rubric items; anything below 4 goes back to the writer with line edits (`script.editor_rounds`) |
 | voice | no | | `audio/voiceover.wav`, `audio/words.json` | |
+| video | yes (`reel-director`) | `nr narration/media/dossier/check-video` | `video.json` | the narration is fixed; the director picks what is on screen: every later shot cuts on a spoken `anchor` word, a long segment uses 2+ media, the hook opens on a clip or photo, the headline must add to the voice (number, date, who-is-who) and fails if it repeats the narration, on-screen numbers must match dossier facts. Animated text cards (list, timeline, price, explain) only when the story has `"cards": true` (`python -m newsreels cards <story>`; default `video.cards: false`). If the director fails after `video.max_attempts`, the reel uses the script's own plan (`video.rejected.json` keeps the attempt) |
 | timeline | no | | `timeline.json` | |
 | render | no | | `render/reel.mp4` (or `reel.ffmpeg.mp4`) | |
 | qc | reviewer | file view + write `render/review.json` | `render/*.qc.json`, `cover.jpg`, `captions.srt`, contact sheet | 15-28 s, 1080x1920, audio, < 0.5 s black, loudness ±3 LU, no shot over 4 s, hook not a screenshot; warnings for faces under text and possibly mispronounced words; the reviewer sees 1 frame per second plus the heard transcript; if the reviewer agent fails the reel, its notes go back to the scriptwriter once (`render.max_revisions`) and the earlier reel is kept as `reel.revN.mp4` |
@@ -51,6 +54,8 @@ did not change. Re-run one stage after a tweak:
 ```powershell
 python -m newsreels story runs\<run>\stories\01_<slug> --only script     # rewrite the script
 python -m newsreels story runs\<run>\stories\01_<slug> --from voice      # re-voice and re-render
+python -m newsreels story runs\<run>\stories\01_<slug> --from video      # re-plan the picture only
+python -m newsreels cards runs\<run>\stories\01_<slug> [--off]          # add/remove animated text cards
 python -m newsreels render runs\<run>\stories\01_<slug> --engine both    # Remotion vs ffmpeg
 python -m newsreels resume runs\<run>                                    # continue an interrupted run
 python -m newsreels status runs\<run>                                    # writes and prints report.md
@@ -64,7 +69,7 @@ runs/2026-11-17_1945_india-technology/
   _scout/   candidates.txt  feeds.json  stories.json
   _search/  seen.jsonl              every URL any search/fetch returned (agents can't invent URLs)
   stories/01_<slug>/
-    story.json  state.json  dossier.json  media_index.json  script.json  timeline.json
+    story.json  state.json  dossier.json  media_index.json  script.json  video.json  timeline.json
     research/   articles/*.json (news-pipeline schema)  sources.md  links_*.txt
     media/      <date>_<slug>/ images/ clips/ clips_9x16/ manifest.json credits.txt  (news-media-agent)
     audio/      voiceover.wav  words.json

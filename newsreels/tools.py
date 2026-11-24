@@ -9,6 +9,8 @@
   nr dossier                           (scriptwriter) facts and sources to write from
   nr media                             (scriptwriter) photos and clips available, with ids
   nr check-script                      (scriptwriter) validate script.json
+  nr narration                         (director) the voiced script with word timings
+  nr check-video                       (director) validate video.json
 """
 from __future__ import annotations
 
@@ -110,6 +112,20 @@ def cmd_check_script(a):
     sys.exit(0 if not errs else 1)
 
 
+def cmd_narration(a):
+    from .video import narration
+    emit(narration(story_from_env_or_cwd()))
+
+
+def cmd_check_video(a):
+    from .video import check_video
+    st = story_from_env_or_cwd()
+    items = read_json(st.p("media_index.json"), None) or media_index(st)
+    errs, warns, _ = check_video(st, {m["id"]: m for m in items})
+    emit({"ok": not errs, "errors": errs, "warnings": warns})
+    sys.exit(0 if not errs else 1)
+
+
 def main(argv=None):
     utf8_console()
     ap = argparse.ArgumentParser(prog="nr", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -135,6 +151,8 @@ def main(argv=None):
     sp.add_parser("dossier").set_defaults(fn=cmd_dossier)
     sp.add_parser("media").set_defaults(fn=cmd_media)
     sp.add_parser("check-script").set_defaults(fn=cmd_check_script)
+    sp.add_parser("narration").set_defaults(fn=cmd_narration)
+    sp.add_parser("check-video").set_defaults(fn=cmd_check_video)
     a = ap.parse_args(argv)
     try:
         a.fn(a)

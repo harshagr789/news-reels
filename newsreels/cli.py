@@ -4,12 +4,13 @@
   resume <run folder>                  continue an unfinished run (finished stages are skipped)
   scout "<area>" [--since 2d]          only pick stories (writes a run folder)
   story <story folder> [--from STAGE | --only STAGE] [--force] [--engine ...]
+  cards <story folder> [--off]         add (or remove) animated text cards on this reel and re-render it
   render <story folder> --engine both  render with Remotion AND ffmpeg to compare
   status [<run folder>]
   doctor                               check the tools this pipeline needs
   voices [--speakers a,b] [--text ...] render Sarvam voice samples to pick a speaker
   clip make <url|file> | redo | scan | auto   clip reels: a real video moment + headline + subtitles (newsreels/clips.py)
-Stages: research, media, script, voice, timeline, render, qc
+Stages: research, media, script, voice, video, timeline, render, qc
 """
 from __future__ import annotations
 
@@ -65,6 +66,17 @@ def cmd_story(a):
     log = Logger(st.run_dir)
     process_story(st, log, make_sems(), start=a.start or "research", only=a.only, force=a.force, engine=a.engine,
                   review=not a.no_review)
+    write_report(st.run_dir)
+
+
+def cmd_cards(a):
+    """Text cards are opt-in per story: switch them on/off, then re-plan the picture and re-render."""
+    from .video import set_cards
+    st = Story(Path(a.story).resolve())
+    set_cards(st, not a.off)
+    log = Logger(st.run_dir)
+    log(f"text cards {'off' if a.off else 'on'}", st.name)
+    process_story(st, log, make_sems(), start="video", engine=a.engine, review=not a.no_review)
     write_report(st.run_dir)
 
 
@@ -184,6 +196,12 @@ def main(argv=None):
     p.add_argument("--engine", choices=["remotion", "ffmpeg"])
     p.add_argument("--no-review", action="store_true")
     p.set_defaults(fn=cmd_story)
+    p = sp.add_parser("cards", help="add animated text cards (lists, timelines, prices) to one story's reel")
+    p.add_argument("story")
+    p.add_argument("--off", action="store_true", help="remove them again")
+    p.add_argument("--engine", choices=["remotion", "ffmpeg"])
+    p.add_argument("--no-review", action="store_true")
+    p.set_defaults(fn=cmd_cards)
     p = sp.add_parser("render")
     p.add_argument("story")
     p.add_argument("--engine", choices=["remotion", "ffmpeg", "both"], default="both")
