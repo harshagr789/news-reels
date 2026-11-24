@@ -515,3 +515,222 @@ def test_event_date_beats_upload_date():
     assert clips.event_date({"date": "Nov 18"}, {}) is None  # not ISO: fall back to the upload date
     assert clips.event_date({"date": "2026-11-18"}, {"overrides": {"date": "2026-11-17"}}) == "2026-11-17"
     assert clips._nice_date(clips.event_date({}, {}) or "2026-11-19") == "Nov. 19, 2026"
+
+# ------------------------------------------------------------------ phase 4: source quality, framing, layouts,
+# covers, overlays, picker data, rights
+def _an(samples, *, texts=None, gray=None, cuts=(), cut_times=None, tiny=None, w=1920, h=1080):
+    import numpy as np
+    n = len(samples)
+    return {"fps": 5.0, "width": w, "height": h, "samples": samples, "cuts": set(cuts), "cut_times": cut_times or {},
+            "texts": texts or [[] for _ in range(n)], "tiny": tiny or [[] for _ in range(n)],
+            "gray": gray if gray is not None else np.zeros((n, 36, 64), np.uint8)}
+
+
+def _two(left_mouth, right_mouth):
+    return [[0.15, 0.3, 0.1, 0.18, left_mouth], [0.65, 0.3, 0.1, 0.18, right_mouth]]
+
+
+def test_two_shot_frames_whoever_speaks_per_turn_and_holds_through_a_blip():
+    from newsreels import clip_layout as cl
+    # left speaks for 4 s (with a 0.4 s nod-like blip on the right), then the right person answers for 4 s
+    samples = [_two(15.0, 1.0) for _ in range(20)] + [_two(1.0, 16.0) for _ in range(20)]
+    samples[8], samples[9] = _two(2.0, 18.0), _two(2.0, 18.0)
+    sx, switches = cl.speaker_turns(samples, set(), 5.0)
+    assert all(abs(x - 0.2) < 0.01 for x in sx[:18]) and all(abs(x - 0.7) < 0.01 for x in sx[22:])
+    assert len(switches) == 1 and 18 <= next(iter(switches)) <= 22
+    # the transcript's speaker-change mark wins: the cut lands on its exact second
+    sx, switches = cl.speaker_turns(samples, set(), 5.0, turns=[3.93])
+    assert switches == {20: 3.93} and abs(sx[5] - 0.2) < 0.01 and abs(sx[30] - 0.7) < 0.01
+    # the crop follows: on the left face first, then on the right face, jumping at the turn
+    main = clips.main_faces(samples, set(), speaker_x=sx)
+    keys = clips.track_from_samples([[f] for f in main], set(switches), 5.0, 0.316, cut_times=switches)
+    assert all(abs(x - 0.2) < 0.03 for t, x in keys if t < 3.9) and all(abs(x - 0.7) < 0.03 for t, x in keys if t >= 3.93)
+
+
+def test_crop_jumps_on_the_exact_cut_frame():
+    face_l, face_r = [[0.2, 0.3, 0.1, 0.15]], [[0.75, 0.3, 0.1, 0.15]]
+    keys = clips.track_from_samples([face_l] * 10 + [face_r] * 10, {10}, 5.0, 0.316, cut_times={10: 1.87})
+    i = next(k for k, (t, x) in enumerate(keys) if abs(x - 0.8) < 0.03)
+    assert keys[i][0] == 1.87 and keys[i - 1][1] < 0.3 and keys[i - 1][0] < 1.87   # not 2.0 s (0.13 s late)
+
+
+def test_two_people_talking_get_a_stack_after_the_headline():
+    from newsreels import clip_layout as cl
+    samples = [_two(15.0 if (i // 15) % 2 == 0 else 1.0, 1.0 if (i // 15) % 2 == 0 else 15.0) for i in range(60)]
+    plan = cl.plan_picture(_an(samples), 12.0, headline_s=3.4)
+    assert [s[2] for s in plan["scenes"]] == ["crop", "stack"] and plan["scenes"][0][1] == pytest.approx(3.4, abs=0.25)
+    top, bottom = plan["panels"][0]["boxes"]
+    for box, face in ((top, samples[0][0]), (bottom, samples[0][1])):   # each panel holds its own person
+        assert box[0] <= face[0] and face[0] + face[2] <= box[0] + box[2] and box[1] <= face[1]
+        assert box[0] + box[2] <= 0.66 if box is top else box[0] >= 0.19   # ... and not the other one's face
+    # one person talking, the other listening: no stack, the crop stays on the talker
+    mono = [_two(15.0, 1.0) for _ in range(60)]
+    plan = cl.plan_picture(_an(mono), 12.0, headline_s=3.4)
+    assert {s[2] for s in plan["scenes"]} == {"crop"} and all(abs(x - 0.2) < 0.03 for _, x in plan["track"])
+
+
+def _slide_frames(n=40, seed=3):
+    """A slide (flat black, rows of white letters) on the left, a live camera (noise) on the right."""
+    import numpy as np
+    rng = np.random.default_rng(seed)
+    g = np.zeros((n, 180, 320), np.uint8)
+    g[:, :, 170:] = rng.integers(60, 200, (n, 180, 150), dtype=np.uint8)
+    for row in range(5):
+        y = 40 + row * 22
+        for k in range(10):
+            g[:, y:y + 8, 20 + k * 9:26 + k * 9] = 255
+    return g
+
+
+def test_slide_beside_a_small_speaker_gets_the_slide_layout():
+    from newsreels import clip_layout as cl
+    g = _slide_frames()
+    texts = [cl.text_lines(x) for x in g]
+    assert all(len(t) >= 4 for t in texts)   # the slide's lines read as text
+    face = [0.78, 0.35, 0.03, 0.07, 6.0]
+    plan = cl.plan_picture(_an([[face]] * 40, texts=texts, gray=g), 8.0, headline_s=3.4)
+    assert [s[2] for s in plan["scenes"]] == ["slide"]          # also under the headline (headline on the slide)
+    p = plan["panels"][0]
+    assert p["slide"][0] + p["slide"][2] <= 0.56 and p["slide"][2] >= 0.3   # the slide, not the camera
+    spk = p["speaker"]
+    assert spk[0] <= face[0] and face[0] + face[2] <= spk[0] + spk[2] and spk[0] >= 0.5   # speaker panel: camera side
+    # the same picture where the "speaker" never moves (a photo beside text) is not a slide
+    still = g.copy()
+    still[:, :, 170:] = still[0, :, 170:]
+    plan = cl.plan_picture(_an([[face]] * 40, texts=texts, gray=still), 8.0, headline_s=3.4)
+    assert "slide" not in {s[2] for s in plan["scenes"]}
+
+
+def test_faceless_footage_is_cropped_but_graphics_stay_whole():
+    from newsreels import clip_layout as cl
+    face = [[0.4, 0.3, 0.1, 0.15]]
+    lines = [(0.1, 0.1 + 0.1 * k, 0.5, 0.04) for k in range(4)]
+    samples = [face] * 20 + [[]] * 20 + [[]] * 20
+    texts = [[] for _ in range(40)] + [lines] * 20   # B-roll (no text), then a chart (text)
+    plan = cl.plan_picture(_an(samples, texts=texts, cuts={20, 40}), 12.0, headline_s=3.4)
+    assert [s[2] for s in plan["scenes"]] == ["crop", "broll", "contain"]
+
+
+def test_text_lines_and_burned_in_captions_and_pop_ups():
+    import numpy as np
+    from newsreels import clip_layout as cl
+    g = np.full((180, 320), 30, np.uint8)
+    for k in range(12):
+        g[160:168, 100 + k * 9:106 + k * 9] = 240                   # a subtitle line low in the frame
+    (line,) = cl.text_lines(g)
+    assert 0.85 <= line[1] <= 0.9 and line[2] > 0.3
+    rng = np.random.default_rng(0)
+    assert cl.text_lines(np.tile(np.linspace(0, 255, 320).astype(np.uint8), (180, 1))) == []
+    assert len(cl.text_lines(rng.integers(0, 255, (180, 320), dtype=np.uint8))) <= 1
+    # the source's subtitles: centred, low, steady height, changing width, most of the clip
+    caps = [[(0.5 - w / 2, 0.88, w, 0.045)] if i % 10 < 8 else [] for i, w in
+            enumerate(0.2 + 0.25 * ((i // 7) % 3) / 2 for i in range(50))]
+    c = cl.burned_captions(caps, 5.0)
+    assert c and c["box"][1] < 0.88 and c["box"][1] + c["box"][3] > 0.925 and c["spans"][0][0] == 0.0
+    assert cl.burned_captions([[(0.4, 0.88, 0.2, 0.045)]] * 50, 5.0) is None   # a still line: a logo, not captions
+    # a banner that pops up mid-shot (and sits still) is a pop-up; scene text there the whole shot is not
+    banner = (0.3, 0.86, 0.4, 0.05)
+    texts = [[] for _ in range(10)] + [[banner]] * 15 + [[] for _ in range(15)]
+    pops = cl.popups(texts, 5.0)
+    assert len(pops) == 1 and pops[0]["from"] == 2.0 and pops[0]["to"] == 5.0
+    assert cl.popups([[banner]] * 15 + [[]] * 25, 5.0, cuts={15}) == []
+
+
+def test_a_pop_up_the_crop_would_cut_is_covered_but_captions_mask_the_whole_clip():
+    from newsreels import clip_layout as cl
+    face = [0.6, 0.3, 0.1, 0.18, 5.0]
+    banner = (0.15, 0.86, 0.6, 0.05)          # wider than the 9:16 crop: cut in half
+    texts = [[] for _ in range(10)] + [[banner]] * 15 + [[] for _ in range(15)]
+    plan = cl.plan_picture(_an([[face]] * 40, texts=texts), 8.0, headline_s=3.4)
+    (m,) = [m for m in plan["masks"] if "pop-up" in m["why"]]
+    assert m["from"] <= 2.0 and m["to"] >= 5.0 and m["box"][0] == 0.0 and m["box"][1] + m["box"][3] == 1.0
+    tag = (0.45, 0.8, 0.2, 0.04)               # a lower third narrower than the crop: kept whole, not covered
+    texts = [[] for _ in range(10)] + [[tag]] * 15 + [[] for _ in range(15)]
+    plan = cl.plan_picture(_an([[face]] * 40, texts=texts), 8.0, headline_s=3.4)
+    assert not plan["masks"]
+    assert all(cx - 0.158 <= 0.45 and 0.65 <= cx + 0.158 for t, cx in plan["track"] if 2.3 <= t <= 4.7)
+
+
+def test_cover_prefers_a_big_sharp_talking_face_with_open_eyes_and_no_text():
+    from newsreels import clip_layout as cl
+    face = lambda h, eyes=10.0, sharp=300.0, mouth=8.0: [0.45, 0.25, h * 0.6, h, mouth, eyes, sharp]
+    main = ([face(0.2)] * 10 + [face(0.35)] * 4 + [face(0.4, eyes=3.0)] * 2      # 0-2 s small, 2-3.2 s blink
+            + [face(0.4, sharp=60.0)] * 4 + [face(0.4)] * 4 + [face(0.4)] * 6)      # 3.2 s blurry, 4 s sharp, 4.8 text
+    texts = [[] for _ in range(24)] + [[(0.4, 0.5, 0.2, 0.04)] * 3] * 6
+    an = {"fps": 5.0, "cuts": set(), "texts": texts}
+    plan = {"main": main, "scenes": [[0.0, 6.0, "crop"]], "track": [[0, 0.5]], "crop_w": 0.316, "masks": [],
+            "source": {"width": 1920, "height": 1080}, "switches": {}}
+    frame, why = cl.best_cover(plan, an, 6.0, 30, headline_s=3.4)
+    assert 4.0 <= frame / 30 < 4.8 and why["eyes"] == 1.0 and why["text_lines"] == 0
+    listener = [face(0.4, mouth=0.5)] * 15 + [face(0.25)] * 15   # a cut to a silent listener, then the speaker
+    plan.update(main=listener)
+    frame, _ = cl.best_cover(plan, {**an, "cuts": {15}, "texts": [[] for _ in range(30)]}, 6.0, 30)
+    assert frame / 30 >= 3.0
+
+
+def test_downloads_ask_for_up_to_2160p(monkeypatch, tmp_path):
+    import sys
+    import types
+    from newsreels import ytdl_helper as yh
+    fmts = [{"format_id": "sb0", "width": 320, "height": 180, "vcodec": "none"},
+            {"format_id": "137", "width": 1920, "height": 1080, "vcodec": "avc1"},
+            {"format_id": "313", "width": 3840, "height": 2160, "vcodec": "vp9"},
+            {"format_id": "571", "width": 7680, "height": 4320, "vcodec": "av01"},
+            {"format_id": "140", "vcodec": "none", "acodec": "mp4a"}]
+    assert yh.available_height(fmts, 2160) == 2160 and yh.available_height(fmts[:2], 2160) == 1080
+    seen = {}
+
+    class YDL:
+        def __init__(self, opts):
+            seen.update(opts)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download):
+            (tmp_path / "raw_00010s.mp4").write_bytes(b"x")
+    utils = types.ModuleType("yt_dlp.utils")
+    utils.download_range_func = lambda chapters, ranges: ranges
+    monkeypatch.setitem(sys.modules, "yt_dlp", types.ModuleType("yt_dlp"))
+    monkeypatch.setitem(sys.modules, "yt_dlp.utils", utils)
+    sources = types.SimpleNamespace(COOKIEFILE=None, _ydl=lambda opts, cookies=True: YDL(opts))
+    res = yh._cut(sources, "u", 10.0, 40.0, tmp_path, "raw")
+    assert res["file"].endswith("raw_00010s.mp4") and seen["download_ranges"] == [(10.0, 40.0)]
+    assert seen["format"].startswith("bv*[height<=2160]+ba")
+
+
+def _rights_env(monkeypatch, tmp_path):
+    monkeypatch.setattr(clips, "load_targets", lambda: [
+        {"name": "Elon Musk", "channels": ["https://www.youtube.com/@tesla"], "match": ["Elon", "Musk"]},
+        {"name": "60 Minutes", "channels": ["https://www.youtube.com/@60minutes"], "rights": "newsroom"},
+        {"name": "TED", "channels": ["https://www.youtube.com/@TED"]}])
+    monkeypatch.setattr(clips, "load_rights", lambda: {**clips.RIGHTS_DEFAULTS, "newsrooms": ["CNBC Television"],
+                                                       "reuploaders": ["@KnownReposter"]})
+
+
+def test_re_uploads_are_blocked_and_newsroom_footage_is_held(monkeypatch, tmp_path):
+    _rights_env(monkeypatch, tmp_path)
+    rc = clips.rights_check
+    assert rc({"channel": "TED", "handle": "@TED"})["action"] == "allow"
+    assert rc({"channel": "60 Minutes", "handle": "@60minutes"}) == {
+        "status": "newsroom", "action": "review", "why": "60 Minutes: another newsroom's footage"}
+    assert rc({"channel": "CNBC Television", "title": "Elon Musk full interview"})["status"] == "newsroom"
+    assert rc({"channel": "Reposts", "handle": "@KnownReposter"})["action"] == "block"
+    elon = {"channel": "Matt on Tesla Stock & Money", "title": "Elon Musk Just Laid Out the Next 18 Months (Full New "
+            "Interview)", "description": "Elon Musk's full interview at the TomorrowX Summit."}
+    assert rc(elon)["status"] == "reupload" and rc(elon)["action"] == "block"
+    assert rc({"channel": "Startup Clips", "title": "Best advice", "description": "Copyright Disclaimer under "
+               "Section 107: fair use"})["action"] == "block"
+    # a podcast's own channel with a famous guest is not a re-upload
+    assert rc({"channel": "The Neon Show", "title": "Elon Musk on hiring | Ep. 12"})["action"] == "allow"
+    # make: a re-upload is refused before anything is downloaded, unless a person clears it
+    monkeypatch.setattr(clips, "clips_dir", lambda: tmp_path)
+    monkeypatch.setattr(clips, "ytdl", lambda job, *a, **kw: {**elon, "id": "abcdefghijk", "url": a[0]})
+    with pytest.raises(clips.RightsBlocked):
+        clips.new_clip("https://www.youtube.com/watch?v=abcdefghijk", None, {}, name="x")
+    assert clips.read_json(tmp_path / "x" / "clip.json")["status"].startswith("blocked: ")
+    d = clips.new_clip("https://www.youtube.com/watch?v=abcdefghijk", None, {"rights_ok": True}, name="y")
+    assert clips.check_rights(d)["status"] == "reupload"

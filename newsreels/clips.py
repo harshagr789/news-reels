@@ -60,6 +60,13 @@ DEFAULTS = {
     "caption_max_chars": 62,
     "loudness_lufs": -14,
     "targets": "config/clip_targets.yaml",
+    "max_height": 2160,                  # tallest source downloaded (4K crops stay sharp at 1080x1920)
+    "compose": True,                     # cut the 9:16 picture from the source in Python (Lanczos, stack/slide
+                                         # layouts, pop-up masks); False: Remotion crops the source (crop/contain)
+    "analysis_width": 960,               # frame width for face/text analysis (small faces in wide shots)
+    "turn_hold_s": 1.5,                  # shortest time the crop stays on one person in a two-shot
+    "scan_shorts": False,                # also list each target's newest Shorts (native vertical originals)
+    "scan_format_tags": True,            # look at each candidate's storyboard (talking head, two-shot, slides...)
     "scan_days": 3, "scan_per_channel": 10, "scan_min_source_s": 240, "scan_max_source_s": 10800,
 }
 NOISE = re.compile(r"^\[.*\]$|^\(.*\)$")
@@ -960,12 +967,14 @@ def _mean(xs: list[float], k: int) -> list[float]:
     return [sum(xs[max(0, i - h):i + h + 1]) / len(xs[max(0, i - h):i + h + 1]) for i in range(len(xs))]
 
 
-def main_faces(samples: list[list], cuts: set[int], window: int = 7) -> list[list | None]:
+def main_faces(samples: list[list], cuts: set[int], window: int = 7,
+               speaker_x: list[float | None] | None = None) -> list[list | None]:
     """The speaker's face per sample. Around each sample (±`window` samples, same camera shot) detections are
     grouped by position and the group with the most face area wins, so a short or static false detection
     (a hand, a plant, a poster) or a small face in the background loses, and a moving handheld camera is
     followed. Detections low in the frame count less. In a two-shot (another face of comparable size), the face
-    whose mouth moves clearly more is the speaker (the listener's face can be the bigger one)."""
+    whose mouth moves clearly more is the speaker (the listener's face can be the bigger one). `speaker_x[i]`
+    (optional, from speaker_turns) names the speaker per sample - per speaking turn rather than per shot."""
     n = len(samples)
     bounds = [0] + sorted(c for c in cuts if 0 < c < n) + [n]
     shot = [0] * n
@@ -982,7 +991,7 @@ def main_faces(samples: list[list], cuts: set[int], window: int = 7) -> list[lis
         dets = [f for j in range(lo_i, hi_i) if shot[j] == shot[i] for f in samples[j]]
         groups = _face_groups(dets)
         best = max(groups, key=lambda g: g["score"])
-        sp = speaker[shot[i]]
+        sp = speaker_x[i] if speaker_x and i < len(speaker_x) and speaker_x[i] is not None else speaker[shot[i]]
         if sp:  # the shot's speaker, when they are in this window
             near = [g for g in groups if g["lo"] - 0.03 <= sp <= g["hi"] + 0.03]
             best = max(near, key=lambda g: g["score"]) if near else best
@@ -1030,12 +1039,14 @@ def _shot_speaker(dets: list[list]) -> float | None:
     return xs[len(xs) // 2]
 
 
-def keep_faces_inside(keys: list[list[float]], main: list[list | None], fps: float, crop_w: float) -> list[list[float]]:
-    """Shift the crop where the speaker's face would be cut by its edge (smoothing lags behind fast moves)."""
+def keep_faces_inside(keys: list[list[float]], main: list[list | None], fps: float, crop_w: float,
+                      index: list[int] | None = None) -> list[list[float]]:
+    """Shift the crop where the speaker's face would be cut by its edge (smoothing lags behind fast moves).
+    `index[k]` (optional) is the sample keys[k] belongs to (else taken from its time)."""
     lo, hi = crop_w / 2, 1 - crop_w / 2
     out = []
-    for t, cx in keys:
-        i = int(t * fps + 1e-6)
+    for k, (t, cx) in enumerate(keys):
+        i = index[k] if index is not None else int(t * fps + 1e-6)
         f = main[i] if 0 <= i < len(main) else None
         if f and f[2] < crop_w * 0.9:
             left, right = cx - crop_w / 2, cx + crop_w / 2
@@ -1049,21 +1060,27 @@ def keep_faces_inside(keys: list[list[float]], main: list[list | None], fps: flo
 
 
 def track_from_samples(samples: list[list], cuts: set[int], fps: float, crop_w: float,
-                       deadzone: float = 0.03) -> list[list[float]]:
+                       deadzone: float = 0.03, cut_times: dict[int, float] | None = None,
+                       fill_x: list[float | None] | None = None) -> list[list[float]]:
     """samples[i] = faces [(x, y, w, h) normalised] at time i/fps. Returns keyframes [[t, cx]]: the crop centre
-    follows the speaker's face (main_faces), steady (median + mean + dead zone) and jumps only on scene cuts."""
+    follows the speaker's face (main_faces), steady (median + mean + dead zone) and jumps only on scene cuts.
+    Optional: `cut_times[i]` = the exact second of the cut before sample i (the jump lands on the cut frame, not
+    up to one sample later); `fill_x[i]` = where to look in a shot without any face (B-roll: its most salient
+    part) instead of the centre."""
     n = len(samples)
     lo, hi = crop_w / 2, 1 - crop_w / 2
     bounds = [0] + sorted(c for c in cuts if 0 < c < n) + [n]
     main = main_faces(samples, cuts)
     keys: list[list[float]] = []
+    index: list[int] = []
     for a, b in zip(bounds, bounds[1:]):
         if b <= a:
             continue
         xs: list[float | None] = [f[0] + f[2] / 2 if f else None for f in main[a:b]]
         known = [x for x in xs if x is not None]
         if not known:
-            filled = [0.5] * len(xs)
+            fx = [v for v in (fill_x or [])[a:b] if v is not None]
+            filled = [sorted(fx)[len(fx) // 2] if fx else 0.5] * len(xs)
         else:
             filled, last = [], None
             first = known[0]
@@ -1076,11 +1093,15 @@ def track_from_samples(samples: list[list], cuts: set[int], fps: float, crop_w: 
             if abs(v - cam) > deadzone:
                 cam += (v - cam) - math.copysign(deadzone, v - cam)
             t = (a + i) / fps
+            if i == 0 and cut_times and a in cut_times:
+                t = min(t, float(cut_times[a]))
             c = round(min(hi, max(lo, cam)), 4)
             if i == 0 and keys:
-                keys.append([round(t - 0.001, 3), keys[-1][1]])
+                keys.append([round(max(keys[-1][0], t - 0.001), 3), keys[-1][1]])
+                index.append(index[-1])
             keys.append([round(t, 3), c])
-    return keep_faces_inside(keys, main, fps, crop_w)
+            index.append(a + i)
+    return keep_faces_inside(keys, main, fps, crop_w, index)
 
 
 def scene_layouts(samples: list[list], cuts: set[int], fps: float, duration: float,
@@ -1294,9 +1315,11 @@ def _yunet(w: int, h: int):
         return None
 
 
-def _dnn_faces(det, bgr, gray, prev_gray) -> list[list]:
+def _dnn_faces(det, bgr, gray, prev_gray, extra: bool = False, tiny: list | None = None) -> list[list]:
     """[x, y, w, h, mouth] per face: mouth = mean change of the mouth area since the previous sample (None after
-    a cut). A speaker's mouth moves; a listener's mostly doesn't."""
+    a cut). A speaker's mouth moves; a listener's mostly doesn't. With `extra`, also [eyes, sharp]: the eye areas'
+    contrast (drops when the eyes close) and the face's sharpness (variance of the Laplacian), for picking a cover.
+    `tiny` (optional list) collects [x, y, w, h] of faces too small to frame (people in a wide shot)."""
     import numpy as np
     hh, ww = gray.shape
     _, found = det.detect(bgr)
@@ -1305,6 +1328,8 @@ def _dnn_faces(det, bgr, gray, prev_gray) -> list[list]:
     for r in found if found is not None else []:
         x, y, w, h = (float(v) for v in r[:4])
         if w < side or h < side:
+            if tiny is not None and min(w, h) >= 8 and float(r[14]) >= 0.8:
+                tiny.append([x / ww, y / hh, w / ww, h / hh])
             continue
         mouth = None
         if prev_gray is not None:
@@ -1315,8 +1340,32 @@ def _dnn_faces(det, bgr, gray, prev_gray) -> list[list]:
             if yb > ya and xb > xa:
                 a = gray[ya:yb, xa:xb].astype(np.int16)
                 mouth = round(float(np.abs(a - prev_gray[ya:yb, xa:xb].astype(np.int16)).mean()), 2)
-        out.append([x / ww, y / hh, w / ww, h / hh, mouth])
+        face = [x / ww, y / hh, w / ww, h / hh, mouth]
+        if extra:
+            face += _face_quality(gray, r)
+        out.append(face)
     return out
+
+
+def _face_quality(gray, r) -> list[float | None]:
+    """[eyes, sharp] for one YuNet detection `r` (box + 5 landmarks: eyes, nose, mouth corners)."""
+    import cv2
+    import numpy as np
+    hh, ww = gray.shape
+    x, y, w, h = (float(v) for v in r[:4])
+    rad = max(3, int(0.12 * w))
+    eyes = []
+    for ex, ey in ((r[4], r[5]), (r[6], r[7])):
+        xa, xb, ya, yb = int(ex - rad), int(ex + rad), int(ey - rad * 0.7), int(ey + rad * 0.7)
+        if xa >= 0 and ya >= 0 and xb <= ww and yb <= hh and xb > xa and yb > ya:
+            p = gray[ya:yb, xa:xb].astype(np.float32)
+            eyes.append(float(np.abs(np.diff(p, axis=0)).mean()) / (float(p.mean()) + 20.0) * 100)
+    xa, ya, xb, yb = int(max(0, x)), int(max(0, y)), int(min(ww, x + w)), int(min(hh, y + h))
+    sharp = None
+    if xb - xa >= 8 and yb - ya >= 8:
+        face = cv2.resize(gray[ya:yb, xa:xb], (64, 64), interpolation=cv2.INTER_AREA)
+        sharp = round(float(cv2.Laplacian(face, cv2.CV_32F).var()), 1)
+    return [round(sum(eyes) / len(eyes), 2) if eyes else None, sharp]
 
 
 # ------------------------------------------------------------------ folders
@@ -1352,11 +1401,26 @@ def new_clip(inp: str, target: str | None, overrides: dict, name: str | None = N
         title, vid = p.stem, None
     d = clips_dir() / (name or f"{date.today():%Y-%m-%d}_{slug(title, 40)}")
     d.mkdir(parents=True, exist_ok=True)
+    info["rights"] = rights_check(info, target)
     write_json(d / "source.json", info)
     write_json(d / "clip.json", {"input": inp, "kind": "url" if is_url(inp) else "file", "video_id": vid,
                                  "target": target, "overrides": {k: v for k, v in overrides.items() if v is not None},
                                  "brief": brief or {}, "created": now_iso(), "status": "new"})
+    check_rights(d)
     return d
+
+
+def check_rights(d: Path) -> dict:
+    """The clip's rights verdict (source.json, worked out again when missing). Raises RightsBlocked when the
+    policy blocks the footage (a re-upload) unless a person passed --rights-ok."""
+    info, c = read_json(d / "source.json", {}) or {}, read_json(d / "clip.json", {}) or {}
+    r = info.get("rights") or rights_check(info, c.get("target"))
+    if r.get("action") == "block" and not (c.get("overrides") or {}).get("rights_ok"):
+        c["status"] = f"blocked: {r['why']}"[:300]
+        write_json(d / "clip.json", c)
+        log(f"not making a reel: {r['why']} (--rights-ok if you have the rights)", d)
+        raise RightsBlocked(r["why"])
+    return r
 
 
 # ------------------------------------------------------------------ stages
@@ -1703,17 +1767,19 @@ def stage_moment(d: Path) -> None:
 def download_range(d: Path, url: str, a: float, b: float, work: Path) -> Path:
     """Only the needed seconds; on failure (YouTube throttling, ffmpeg hiccups) retry once, then download the
     whole video and cut it locally."""
+    top = int(cfg("max_height"))
     for attempt in range(2):
         try:
-            f = ytdl("cut", url, f"{a:.3f}", f"{b:.3f}", work, "raw")["file"]
+            f = ytdl("cut", url, f"{a:.3f}", f"{b:.3f}", work, "raw", top)["file"]
             if f:
                 return Path(f)
         except Exception as e:  # noqa: BLE001
             log(f"range download failed ({str(e)[:160]}){'; retrying in 15 s' if attempt == 0 else ''}", d)
             if attempt == 0:
                 time.sleep(15)
-    log("downloading the whole video and cutting locally", d)
-    full = ytdl("video", url, work / "full", timeout=3600)["file"]
+    long = float((read_json(d / "source.json", {}) or {}).get("duration") or 0) > 1800
+    log(f"downloading the whole video and cutting locally (up to {min(top, 1080) if long else top}p)", d)
+    full = ytdl("video", url, work / "full", min(top, 1080) if long else top, timeout=3600)["file"]
     if not full:
         raise RuntimeError("could not download the video")
     raw = work / "raw_local.mp4"
@@ -1805,10 +1871,15 @@ def stage_cut(d: Path) -> None:
     lufs = float(cfg("loudness_lufs"))
     af = (f"loudnorm=I={lufs}:TP=-1.5:LRA=11,afade=t=in:d=0.06,afade=t=out:st={max(0.0, dur - 0.25):.3f}:d=0.25,"
           "aresample=48000")
+    src = ffprobe(raw)
+    top = int(cfg("max_height"))
+    big = min(src["width"] or 0, src["height"] or 0) > 1080
+    scale = f"scale=-2:{top}:flags=lanczos," if (src["height"] or 0) > top and (src["height"] or 0) <= (
+        src["width"] or 0) else ""
     p = subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{s0:.3f}", "-i", str(raw), "-t", f"{dur:.3f}",
-                        "-vf", "fps=30,format=yuv420p", "-c:v", "libx264", "-crf", "16", "-preset", "medium",
-                        "-af", af, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(out)],
-                       capture_output=True, text=True)
+                        "-vf", f"{scale}fps=30,format=yuv420p", "-c:v", "libx264", "-crf", "17" if big else "16",
+                        "-preset", "medium", "-af", af, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+                        str(out)], capture_output=True, text=True)
     if p.returncode != 0:
         raise RuntimeError("trim failed: " + p.stderr.strip()[-300:])
     cw = [{**w, "start": round(max(0.0, w["start"] - s0), 3), "end": round(w["end"] - s0, 3)} for w in rw
@@ -1825,7 +1896,7 @@ def stage_cut(d: Path) -> None:
     m["cut"].update({"raw_start": round(s0, 3), "duration": round(dur, 3), "source_start": round(s0 - delta, 3),
                      "source_end": round(e0 - delta, 3)})
     write_json(d / "moment.json", m)
-    log(f"cut {dur:.1f} s -> {out.relative_to(d)}", d)
+    log(f"cut {dur:.1f} s at {src['width']}x{src['height']} -> {out.relative_to(d)}", d)
 
 
 def reel_masks(m: dict, dur: float) -> list[dict]:
@@ -1915,32 +1986,68 @@ def drop_banners(d: Path, video: Path) -> str:
     return f"banners cut off: picture rows {band[0]:.0%}-{band[1]:.0%}"
 
 
+def turn_times(d: Path, m: dict) -> list[float]:
+    """Speaker changes (`>>` in YouTube's captions) inside the cut, in reel seconds."""
+    cut = m.get("cut") or {}
+    s0, s1 = cut.get("source_start"), cut.get("source_end")
+    if not (_num(s0) and _num(s1)):
+        return []
+    words = (read_json(d / "transcript.json", {}) or {}).get("words") or []
+    return [round(w["start"] - float(s0), 3) for w in words if w.get("turn") and float(s0) < w["start"] < float(s1)]
+
+
+def source_masks(m: dict, dur: float) -> list[dict]:
+    """The moment's masks (the visual check's, at the top or bottom edge) as boxes on the source frame."""
+    out = []
+    for k in reel_masks(m, dur):
+        sh = min(0.4, max(0.02, float(k["share"])))
+        box = [0.0, 0.0, 1.0, sh] if k["edge"] == "top" else [0.0, round(1 - sh, 4), 1.0, sh]
+        out.append({"from": k["from"], "to": k["to"], "box": box, "why": "visual check"})
+    return out
+
+
 def stage_frame(d: Path) -> None:
+    from . import clip_layout as cl
     c, info, m = read_json(d / "clip.json"), read_json(d / "source.json"), read_json(d / "moment.json")
     video = d / "public" / "clip.mp4"
     note = drop_banners(d, video)
     if note:
         log(note, d)
     pr = ffprobe(video)
-    aspect = pr["width"] / pr["height"]
     fps = 5.0
-    samples, cuts = sample_faces(video, fps)
-    samples = [[f] if f else [] for f in main_faces(samples, cuts)]  # only the speaker's face counts
-    crop_w = min(1.0, (9 / 16) / aspect)
-    with_face = sum(1 for x in samples if x) / max(1, len(samples))
     layout = (c.get("overrides") or {}).get("layout") or cfg("layout")
     dur = float(m["cut"]["duration"])
-    if aspect <= 9 / 16 + 0.02:
-        layout = "fill"
-    if layout == "auto":
-        scenes = scene_layouts(samples, cuts, fps, dur)
-        layout = "crop" if any(s[2] == "crop" for s in scenes) else "contain"
-    else:
-        scenes = [[0.0, round(dur, 3), layout]]
-    track = track_from_samples(samples, cuts, fps, crop_w) if layout == "crop" else [[0, 0.5]]
     hs = _headline_s(m["headline"])
-    write_json(d / "track.json", {"layout": layout, "scenes": scenes, "faces_share": round(with_face, 3),
-                                  "cuts": sorted(cuts), "track": track})
+    an = cl.analyse(video, fps, width=int(cfg("analysis_width")))
+    turns = turn_times(d, m)
+    plan = cl.plan_picture(an, dur, layout=layout, turns=turns, headline_s=hs, masks=source_masks(m, dur))
+    stats = cl.picture_stats(plan, dur)
+    samples = [[f] if f else [] for f in plan["main"]]  # only the speaker's face counts
+    with_face = sum(1 for x in samples if x) / max(1, len(samples))
+    composed = None
+    if cfg("compose"):
+        try:
+            composed = cl.compose(video, plan, d / "public" / "picture.mp4")
+        except Exception as e:  # noqa: BLE001 - Remotion can still crop the source itself
+            log(f"composing the picture failed ({str(e)[:200]}); Remotion crops the source instead", d)
+    else:
+        (d / "public" / "picture.mp4").unlink(missing_ok=True)
+    layout, scenes = plan["layout"], plan["scenes"]
+    if not composed:
+        scenes = cl.legacy_scenes(scenes) if layout not in ("fill", "contain") else scenes
+    cover_info: dict = {}
+    s = load_settings()
+    fpsr = int(s.get("render.fps", 30))
+    if _num((c.get("overrides") or {}).get("cover_s")):
+        cover = int(round(float(c["overrides"]["cover_s"]) * fpsr))
+    else:
+        cover, cover_info = cl.best_cover(plan, an, dur, fpsr, hs)
+    write_json(d / "track.json", {"layout": layout, "scenes": plan["scenes"], "faces_share": round(with_face, 3),
+                                  "cuts": sorted(an["cuts"]), "cut_times": plan["cut_times"],
+                                  "switches": plan["switches"], "turns": turns, "track": plan["track"],
+                                  "panels": plan["panels"], "masks": plan["masks"], "captions": plan["captions"],
+                                  "popups": plan["popups"], "stats": stats, "cover": cover_info,
+                                  "source": plan["source"], "composed": bool(composed)})
     words = read_json(d / "captions_words.json")
     terms = m.get("glossary") or []
     lang = clip_lang(c, info)
@@ -1964,29 +2071,33 @@ def stage_frame(d: Path) -> None:
     chunks = [{**x, "end": round(min(x["end"], dur), 3)} for x in chunks if x["start"] < dur - 0.3]
     write_json(d / "captions.json", chunks)
     (d / "captions.srt").write_text(srt(chunks), encoding="utf-8")
-    s = load_settings()
-    fpsr = int(s.get("render.fps", 30))
     place = (m.get("place") or "").strip()
     when = _nice_date(event_date(m, c) or info.get("upload_date"))
     channel = info.get("channel") or (c.get("overrides") or {}).get("channel") or ""
     tl = {
         "fps": fpsr, "width": int(s.get("render.width", 1080)), "height": int(s.get("render.height", 1920)),
         "duration": dur, "durationInFrames": max(1, int(round(dur * fpsr))),
-        "coverFrame": (int(round(float(c["overrides"]["cover_s"]) * fpsr)) if _num((c.get("overrides") or {})
-                       .get("cover_s")) else cover_frame(samples, scenes, fps, hs, fpsr, cuts)),
-        "video": {"src": "clip.mp4", "width": pr["width"], "height": pr["height"]},
-        "layout": layout, "scenes": scenes, "track": track,
+        "coverFrame": cover,
+        "video": ({"src": "picture.mp4", "width": cl.OUT_W, "height": cl.OUT_H} if composed else
+                  {"src": "clip.mp4", "width": pr["width"], "height": pr["height"]}),
+        "source": {"width": pr["width"], "height": pr["height"]}, "picture": bool(composed),
+        "layout": layout, "scenes": scenes, "track": plan["track"],
         "headline": {"text": smart_quotes(m["headline"].strip()), "kicker": (m.get("kicker") or "").strip(), "end": hs,
-                     "position": headline_position(samples, fps, hs, layout)},
+                     "position": "top" if scenes and scenes[0][2] == "slide" else
+                     headline_position(samples, fps, hs, scenes[0][2] if scenes else layout)},
         "tag": [x for x in [f"{channel} via YouTube" if c["kind"] == "url" and channel else channel,
                             " | ".join(x for x in [place, when] if x)] if x],
         "credit": f"Video: {channel}" if channel and cfg("credit_after_headline") else "",
         "captions": chunks,
-        "masks": reel_masks(m, dur),
+        "masks": [] if composed else reel_masks(m, dur),
     }
     write_json(d / "timeline.json", tl)
-    log(f"frame: layout={layout} scenes={len(scenes)} ({sum(1 for x in scenes if x[2] == 'contain')} whole-frame) "
-        f"faces={with_face:.0%} cuts={len(cuts)} headline={tl['headline']['position']} captions={len(chunks)}", d)
+    modes = ", ".join(f"{k} {v:.0%}" for k, v in sorted(stats["share"].items(), key=lambda x: -x[1]))
+    log(f"frame: {pr['width']}x{pr['height']} {modes}; scenes={len(plan['scenes'])} faces={with_face:.0%} "
+        f"cuts={len(an['cuts'])} turns={len(plan['switches'])} enlarge={stats['upscale']}x small-face="
+        f"{stats['small_face_share']:.0%} masks={len(plan['masks'])} cover={cover / fpsr:.1f}s "
+        f"headline={tl['headline']['position']} captions={len(chunks)}"
+        f"{'' if composed else ' (Remotion crops)'}", d)
 
 
 def _remotion(d: Path, args: list[str], out: Path, log_name: str, timeout_s: float = 900, attempts: int = 2,
@@ -2087,11 +2198,11 @@ def stage_qc(d: Path) -> None:
     hold = [x for x in cw_warn if x.startswith("ends mid-sentence")] + drift
     if pr["duration"] > float(cfg("post_max_s")):
         hold.append(f"{pr['duration']:.0f} s, over clips.post_max_s")
+    rights = rights_check(info, c.get("target")) if c["kind"] == "url" else info.get("rights") or {}
     if c["kind"] == "file":
         warnings.append("local file: check you may use this footage and credit it")
-    elif not _official(info):
-        warnings.append(f"channel '{info.get('channel')}': rights not verified (not in config/clip_targets.yaml, or "
-                        "another outlet's reporting)")
+    elif rights.get("status") not in ("official", "licensed"):
+        warnings.append(f"rights: {rights.get('why')}")
     n = max(1, min(18, int(pr["duration"] // 2)))
     step = max(0.5, pr["duration"] / n)
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(reel), "-vf",
@@ -2110,6 +2221,13 @@ def stage_qc(d: Path) -> None:
             apply_visual_fixes(d, v)
             return
         hold += [f"visual: {x}" for x in v.get("blocking") or [] if isinstance(x, str)]
+        logo = str(v.get("other_logo") or "").strip()
+        if logo and c["kind"] == "url" and rights.get("status") not in ("official", "licensed"):
+            hold.append(f"rights: another source's logo on screen ({logo}) on a {info.get('channel')} upload - "
+                        "probably a re-upload; use the original")
+    ok_rights = (c.get("overrides") or {}).get("rights_ok")
+    if c["kind"] == "url" and rights.get("action") in ("review", "block") and not ok_rights:
+        hold.append(f"rights: {rights.get('why')} - check before posting")
     if (c.get("overrides") or {}).get("hold"):  # a person's hold (e.g. post it on another day)
         hold.append(str(c["overrides"]["hold"]))
     res["hold"] = hold
@@ -2252,7 +2370,7 @@ def stage_export(d: Path, inbox: bool = False, account: str | None = None) -> Pa
         f"{', uploaded ' + info['upload_date'] if info.get('upload_date') else ''}\n"
         f"Source: {src}\nClip: {_fmt_len(cut.get('source_start', cut['start']))}-"
         f"{_fmt_len(cut.get('source_end', cut['end']))} of the source, original audio\n"
-        f"Rights: {'official channel listed in clip_targets.yaml' if _official(info) else 'NOT VERIFIED - check before posting'}\n",
+        f"Rights: {_rights_line(info, c)}\n",
         encoding="utf-8")
     log(f"exported {out}" + (" (held for review)" if hold else ""), d)
     if inbox and hold:
@@ -2269,6 +2387,16 @@ def stage_export(d: Path, inbox: bool = False, account: str | None = None) -> Pa
             (dest / "post.yaml").write_text(yml, encoding="utf-8")
         log(f"queued for posting: {dest}", d)
     return out
+
+
+def _rights_line(info: dict, c: dict) -> str:
+    if c.get("kind") == "file":
+        return "local file - NOT VERIFIED, check before posting"
+    r = rights_check(info, c.get("target"))
+    if r["status"] in ("official", "licensed"):
+        return f"{r['status']} channel listed in clip_targets.yaml"
+    ok = " (cleared by a person: --rights-ok)" if (c.get("overrides") or {}).get("rights_ok") else ""
+    return f"{r['status'].upper()} - {r['why']}{ok}" + ("" if ok else " - NOT VERIFIED, check before posting")
 
 
 def instagram_post_yaml(tl: dict, m: dict) -> str:
@@ -2302,23 +2430,107 @@ def _chan_key(url: str) -> str:
     return re.sub(r"/(videos|featured|streams)?/?$", "", (url or "").lower()).rstrip("/")
 
 
-def _official(info: dict) -> bool:
-    """The video comes from a channel listed in clip_targets.yaml (by handle, URL or name) whose content we may
-    clip: a `rights: newsroom` target (another outlet's journalism) does not count."""
+def _target_for(info: dict) -> dict | None:
+    """The clip_targets.yaml target whose channel uploaded this video (by handle, URL or name), or None."""
     ch = (info.get("channel") or "").lower().replace(" ", "")
     handle = (info.get("handle") or "").lower().lstrip("@")
     curls = {_chan_key(info.get("channel_url") or "")}
     for t in load_targets():
-        hit = False
         for u in t.get("channels") or []:
             h = _chan_key(u).rsplit("/", 1)[-1].lstrip("@")
             if _chan_key(u) in curls or (handle and h == handle) or (ch and h and ch == h):
-                hit = True
+                return t
         if ch and ch in [x.lower().replace(" ", "") for x in t.get("channel_names") or []]:
-            hit = True
-        if hit:
-            return (t.get("rights") or "official") in ("official", "licensed")
+            return t
+    return None
+
+
+def _official(info: dict) -> bool:
+    """The video comes from a channel listed in clip_targets.yaml (by handle, URL or name) whose content we may
+    clip: a `rights: newsroom` target (another outlet's journalism) does not count."""
+    t = _target_for(info)
+    return bool(t) and (t.get("rights") or "official") in ("official", "licensed")
+
+
+RIGHTS_DEFAULTS = {"newsroom": "review", "reupload": "block", "unverified": "allow", "newsrooms": [],
+                   "reuploaders": []}
+# channel names of clip/compilation channels that re-post other people's footage
+REUPLOAD_CHANNEL = re.compile(r"\b(clips?|shorts|highlights?|moments|motivation(al)?|best of|fan ?(page|club)?s?|"
+                              r"daily|uncut|archives?|re-?uploads?|edits|podcast clips|wisdom|mindset|speeches|"
+                              r"interviews|insights|lectures)\b", re.I)
+REUPLOAD_TEXT = re.compile(r"fair use|copyright disclaimer|section 107|i do not own|no copyright infringement|"
+                           r"all rights (?:belong|go|reserved to)|not affiliated with|credits? ?(?:to|:)|\bsource ?:|"
+                           r"original video|full (?:new )?(?:interview|speech|video|talk|conversation)|re-?upload", re.I)
+
+
+def load_rights() -> dict:
+    """The `rights:` policy in clip_targets.yaml: what to do with newsroom footage, re-uploads and other channels
+    (allow | review | block) and the known newsroom and re-uploader channels."""
+    p = Path(cfg("targets"))
+    p = p if p.is_absolute() else ROOT / p
+    data = (yaml.safe_load(p.read_text(encoding="utf-8")) or {}) if p.exists() else {}
+    return {**RIGHTS_DEFAULTS, **(data.get("rights") or {})}
+
+
+def _named(info: dict, names: list) -> bool:
+    ch = re.sub(r"[^a-z0-9]", "", (info.get("channel") or "").lower())
+    handle = (info.get("handle") or "").lower().lstrip("@")
+    for x in names or []:
+        k = re.sub(r"[^a-z0-9]", "", str(x).lower().lstrip("@"))
+        if k and (k == ch or k == re.sub(r"[^a-z0-9]", "", handle)):
+            return True
     return False
+
+
+def rights_check(info: dict, target: str | None = None) -> dict:
+    """Whose footage this is and what to do about it: {"status": official | licensed | newsroom | unverified |
+    reupload | local, "action": allow | review | block, "why"}. Re-uploads of someone else's footage (a clips or
+    fan channel, "fair use" disclaimers, "full interview" of a famous person on a channel that is not theirs) are
+    blocked by default - use the original; another newsroom's footage is held for a person's review."""
+    pol = load_rights()
+    if info.get("file"):
+        return {"status": "local", "action": "allow", "why": "local file: check you may use it"}
+    ch = info.get("channel") or "?"
+    t = _target_for(info)
+    if t:
+        r = t.get("rights") or "official"
+        if r in ("official", "licensed"):
+            return {"status": r, "action": "allow", "why": f"{ch}: {r} channel in clip_targets.yaml"}
+        return {"status": "newsroom", "action": pol["newsroom"], "why": f"{ch}: another newsroom's footage"}
+    if _named(info, pol.get("reuploaders")):
+        return {"status": "reupload", "action": pol["reupload"],
+                "why": f"{ch} is listed as a re-uploader in clip_targets.yaml"}
+    if _named(info, pol.get("newsrooms")):
+        return {"status": "newsroom", "action": pol["newsroom"], "why": f"{ch}: another newsroom's footage"}
+    signals, score = [], 0
+    if REUPLOAD_CHANNEL.search(ch):
+        signals.append(f"channel name '{ch}' looks like a clips channel")
+        score += 2
+    text = f"{info.get('title') or ''}\n{info.get('description') or ''}"
+    hits = sorted({h.lower() for h in REUPLOAD_TEXT.findall(text)})
+    if hits:
+        signals.append("title/description: " + ", ".join(f"'{h}'" for h in hits[:3]))
+        score += 3 if any(x in " ".join(hits) for x in ("fair use", "disclaimer", "107", "do not own", "infringement"))\
+            else 2
+    title = (info.get("title") or "").lower()
+    chl = ch.lower()
+    for tg in load_targets():   # a famous person's interview on a channel that is not theirs
+        name = (tg.get("name") or "").lower()
+        if tg.get("match") and name and name in title and name.split()[-1] not in chl:
+            signals.append(f"{tg['name']} on a channel that is not theirs")
+            score += 2
+            break
+    if target and target.lower() in title and target.lower().split()[-1] not in chl and score:
+        score += 1
+    if score >= 3:
+        return {"status": "reupload", "action": pol["reupload"],
+                "why": f"{ch}: looks like a re-upload ({'; '.join(signals)}) - use the original source"}
+    return {"status": "unverified", "action": pol["unverified"],
+            "why": f"{ch}: not in clip_targets.yaml" + (f" ({'; '.join(signals)})" if signals else "")}
+
+
+class RightsBlocked(SkipVideo):
+    """The video is someone else's footage re-uploaded (or the rights policy blocks this channel)."""
 
 
 SCAN_STATS: dict[str, int] = {}
@@ -2346,18 +2558,21 @@ def scan(days: int | None = None, per: int | None = None, min_len: float | None 
 
     def skip(why: str) -> None:
         skipped[v["id"]] = why
+    tabs = ["videos"] + (["shorts"] if cfg("scan_shorts") else [])
     for t in load_targets():
         if region and (t.get("region") or "global") != region:
             continue
-        for ch in t.get("channels") or []:
-            if ch not in listed:
+        for ch, tab in ((c, tb) for c in t.get("channels") or [] for tb in tabs):
+            key = ch if tab == "videos" else f"{ch}#{tab}"
+            if key not in listed:
                 try:
-                    listed[ch] = ytdl("latest", ch, per)["videos"]
+                    listed[key] = ytdl("latest", ch, per, tab)["videos"]
                 except Exception as e:  # noqa: BLE001
-                    print(f"  {ch}: {e}", file=sys.stderr)
-                    listed[ch] = []
-            for k, v in enumerate(listed[ch]):
-                if k >= old_from.get(ch, len(listed[ch])):
+                    print(f"  {ch} ({tab}): {e}", file=sys.stderr)
+                    listed[key] = []
+            vlo, vhi = (lo, hi) if tab == "videos" else (float(cfg("min_s")), 180.0)
+            for k, v in enumerate(listed[key]):
+                if k >= old_from.get(key, len(listed[key])):
                     skip(f"older than {days} days")  # uploads are listed newest first
                     continue
                 if v["id"] in found:
@@ -2365,8 +2580,8 @@ def scan(days: int | None = None, per: int | None = None, min_len: float | None 
                 if v["id"] in seen:
                     skip("already made")
                     continue
-                if not lo <= float(v.get("duration") or 0) <= hi:
-                    skip(f"shorter than {lo:.0f} s or longer than {hi:.0f} s")
+                if not vlo <= float(v.get("duration") or 0) <= vhi:
+                    skip(f"shorter than {vlo:.0f} s or longer than {vhi:.0f} s")
                     continue
                 words = [w.lower() for w in t.get("match") or []]
                 if words and not any(w in (v.get("title") or "").lower() for w in words):
@@ -2381,13 +2596,17 @@ def scan(days: int | None = None, per: int | None = None, min_len: float | None 
                 if not up or date.fromisoformat(up) < cutoff:
                     skip(f"older than {days} days")
                     if up:
-                        old_from[ch] = k
+                        old_from[key] = k
                     continue
                 if not (info.get("has_en_subs") or info.get("has_en_auto")) and info.get("duration", 0) > 3600:
                     skip("no captions and over an hour")
                     continue
                 age = max(1, (date.today() - date.fromisoformat(up)).days + 1)
+                w, h = info.get("width") or 0, info.get("height") or 0
                 found[v["id"]] = {"target": t["name"], "url": info["url"], "title": info.get("title"),
+                                  "height": min(w, h) if w and h and h > w else (info.get("max_height") or h or None),
+                                  "aspect": round(w / h, 2) if w and h else None, "short": tab == "shorts",
+                                  "format": video_format_tags(info),
                                   "channel": info.get("channel"), "uploaded": up, "duration": info.get("duration"),
                                   "views": info.get("view_count") or 0,
                                   "score": round((info.get("view_count") or 0) / age),
@@ -2395,7 +2614,7 @@ def scan(days: int | None = None, per: int | None = None, min_len: float | None 
                                   "chapters": [f"{_fmt_len(s)} {x}" for s, x in (info.get("chapters") or [])[:30]
                                                if s is not None],
                                   "captions": bool(info.get("has_en_subs") or info.get("has_en_auto")),
-                                  "channel_median_views": _median_views(listed[ch]),
+                                  "channel_median_views": _median_views(listed[key]),
                                   "rights": t.get("rights") or "official", "region": t.get("region") or "global",
                                   "language": info.get("language")}
     for vid, why in skipped.items():
@@ -2404,12 +2623,26 @@ def scan(days: int | None = None, per: int | None = None, min_len: float | None 
     return sorted(found.values(), key=lambda x: -x["score"])
 
 
+def video_format_tags(info: dict) -> list[str]:
+    """What the video looks like, from a few of YouTube's storyboard frames: talking head, two-shot, wide shot,
+    composite/slides, slides/graphics, B-roll, burned-in captions ([] when unknown)."""
+    if not cfg("scan_format_tags") or not info.get("storyboard"):
+        return []
+    try:
+        from . import clip_layout
+        return clip_layout.format_tags(clip_layout.storyboard_frames(info["storyboard"]))["tags"]
+    except Exception as e:  # noqa: BLE001 - a nice-to-have for the picker
+        print(f"  format tags for {info.get('url')}: {str(e)[:120]}", file=sys.stderr)
+        return []
+
+
 # ------------------------------------------------------------------ driver
 def process(d: Path, start: str = "transcript", only: str | None = None, inbox: bool = False,
             account: str | None = None) -> Path | None:
     fns = {"transcript": stage_transcript, "moment": stage_moment, "cut": stage_cut, "frame": stage_frame,
            "render": stage_render, "qc": stage_qc}
     order = STAGES[STAGES.index(start):] if not only else [only]
+    check_rights(d)
     c = read_json(d / "clip.json")
     if order[0] in ("transcript", "moment", "cut"):  # a new cut: the visual check's cover/fix pass starts over
         c.pop("visual_fixed", None)
@@ -2442,8 +2675,11 @@ def process(d: Path, start: str = "transcript", only: str | None = None, inbox: 
 
 def cmd_make(a):
     ov = {"start": a.start, "end": a.end, "headline": a.headline, "kicker": a.kicker, "layout": a.layout,
-          "place": a.place, "channel": a.channel}
-    d = new_clip(a.input, a.target, ov, a.name)
+          "place": a.place, "channel": a.channel, "rights_ok": True if a.rights_ok else None}
+    try:
+        d = new_clip(a.input, a.target, ov, a.name)
+    except RightsBlocked as e:
+        raise SystemExit(f"not making a reel: {e}\n(pass --rights-ok if you have the rights to this footage)")
     log(f"clip folder: {d}", d)
     if a.n and a.n > 1:
         print_parts(make_many(d, a.n, inbox=a.inbox, account=a.account))
@@ -2483,8 +2719,10 @@ def cmd_redo(a):
     d = Path(a.folder)
     d = (d if d.exists() else clips_dir() / a.folder).resolve()  # Remotion runs in remotion/: needs absolute paths
     c = read_json(d / "clip.json")
-    if a.layout or a.headline or a.cover is not None or a.date:
+    if a.layout or a.headline or a.cover is not None or a.date or a.rights_ok:
         ov = c.setdefault("overrides", {})
+        if a.rights_ok:  # a person's decision: they have the rights (or this is the original upload)
+            ov["rights_ok"] = True
         if a.layout:
             ov["layout"] = a.layout
         if a.date:
@@ -2496,7 +2734,10 @@ def cmd_redo(a):
             m = read_json(d / "moment.json")
             m["headline"] = a.headline
             write_json(d / "moment.json", m)
-    out = process(d, start=a.start, inbox=a.inbox, account=a.account)
+    try:
+        out = process(d, start=a.start, inbox=a.inbox, account=a.account)
+    except RightsBlocked as e:
+        raise SystemExit(f"not making a reel: {e}\n(pass --rights-ok if you have the rights to this footage)")
     print(f"\nreel ready: {out / 'reel.mp4'}")
 
 
@@ -2554,6 +2795,8 @@ def pick_videos(rows: list[dict], n: int, focus: str | None = None) -> list[dict
               "length": _fmt_len(r["duration"]), "views": r["views"], "views_per_day": r["score"],
               "channel_median_views": r.get("channel_median_views"), "rights": r.get("rights", "official"),
               "region": r.get("region", "global"), "language": r.get("language"),
+              "height": r.get("height"), "aspect": r.get("aspect"), "format": r.get("format") or [],
+              "short": bool(r.get("short")),
               "captions": r.get("captions"), "description": r.get("description", ""),
               "chapters": r.get("chapters", [])} for i, r in enumerate(pool, 1)]
     write_json(wd / "candidates.json", cands)
@@ -2616,7 +2859,7 @@ def cmd_auto(a):
             failed.append((r["url"], str(e)[:200]))
             print(f"FAILED {r['url']}: {e}", file=sys.stderr)
     print(f"\n{len(made)} reel(s) ready" + "".join(f"\n  {x}" for x in made if x)
-          + "".join(f"\nskipped (no strong moment): {u} ({e})" for u, e in skipped)
+          + "".join(f"\nskipped (no strong moment, or rights): {u} ({e})" for u, e in skipped)
           + "".join(f"\nfailed: {u} ({e})" for u, e in failed))
 
 
@@ -2634,6 +2877,8 @@ def add_cli(sp) -> None:
     m.add_argument("--place")
     m.add_argument("--channel", help="credit for a local file")
     m.add_argument("--layout", choices=["auto", "crop", "contain"])
+    m.add_argument("--rights-ok", action="store_true",
+                   help="you have the rights to this footage (a re-upload or blocked channel is made anyway)")
     m.add_argument("--name", help="clip folder name")
     m.add_argument("--inbox", action="store_true", help="also drop video.mp4 + caption.txt into SocialInbox")
     m.add_argument("--account", help="SocialInbox @account sub-folder")
@@ -2642,6 +2887,7 @@ def add_cli(sp) -> None:
     r.add_argument("folder")
     r.add_argument("--from", dest="start", choices=STAGES[1:], default="frame")
     r.add_argument("--layout", choices=["auto", "crop", "contain"])
+    r.add_argument("--rights-ok", action="store_true", help="you have the rights to this footage (kept)")
     r.add_argument("--headline")
     r.add_argument("--cover", type=float, help="reel second for the cover (kept through re-cuts)")
     r.add_argument("--date", help="YYYY-MM-DD the person spoke, for the on-screen credit (default: editor's, else upload)")

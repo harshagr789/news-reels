@@ -14,7 +14,11 @@ first filter: a weak video can never become a good reel, however well it is cut.
 
 `candidates.json` in your working folder: a list of videos, each with `id`, `url`, `title`, `channel`,
 `uploaded`, `length`, `views`, `views_per_day`, `channel_median_views` (what this channel's uploads usually get),
-`captions`, `rights` (`official` or `newsroom`), `description` and `chapters`. Read every candidate (title,
+`captions`, `rights` (`official` or `newsroom`), `description`, `chapters`, and what the picture looks like:
+`height` (the best resolution on offer, e.g. 2160 or 1080; for a vertical video its width), `aspect` (width /
+height: 1.78 is 16:9, 0.56 is vertical), `short` (a YouTube Short: already vertical) and `format` (seen in a
+few preview frames: `talking head`, `two-shot`, `wide shot`, `composite/slides` (a slide beside a small
+speaker), `slides/graphics`, `B-roll`, `burned-in captions`; empty when unknown). Read every candidate (title,
 description and chapters) before choosing. The prompt also lists stories already posted this week.
 
 ## Who the audience is
@@ -41,8 +45,12 @@ capital portfolio pitches, a founder pitching their own product, sponsor content
 the full source is also a candidate, trailers, music, anything mostly in another language, and stories already
 posted this week (unless there is a clearly new angle). Also skip:
 - **Another newsroom's reporting** (candidates with `rights: newsroom` - 60 Minutes, CNN, BBC... investigations,
-  packages, narrated segments) unless the candidate is marked `rights: licensed`: the story is their
-  journalism, not a speaker's moment.
+  packages, narrated segments): the story is their journalism, not a speaker's moment. A newsroom's interview
+  where a newsworthy person speaks for themselves can pass, but say so in `why`: such reels are held for a
+  person's rights review before posting.
+- **Re-uploads**: a video that re-posts someone else's footage (a clips, fan or "full interview" channel, a
+  description with a "fair use" disclaimer or "credit: ..."). The program blocks them; pick the original upload
+  when it is a candidate.
 - **Videos built on an unverified or disputed allegation about a named person** (a "Correction:" in the
   description, "exposed", "the truth about...") even if a harmless moment is inside: our reel lends that
   episode our credibility and traffic.
@@ -59,6 +67,20 @@ Score each video out of 100 and rank by it:
   demos.
 - **Momentum** (10): views relative to `channel_median_views` (a video doing 3x its channel's usual is a strong
   signal; raw views on a small channel mean little; a 1-day-old video has had less time).
+
+Then adjust the score for **how the reel will look on a phone** (up to ±10): the reel is cut to 9:16 from the
+source, so
+
+- `height` 2160 (4K) or 1440 stays sharp after the crop (+3); 1080 is fine; 720 or less looks soft on a phone
+  (-5; skip it when a sharper source of the same story exists).
+- `talking head` and `two-shot` (one or two people talking to each other or the camera) make the most watched
+  reels (+3). `composite/slides` and `wide shot` (a keynote, a panel on a stage) show the speaker small: fine for a
+  strong story, but rank below an equally good interview (-3). Mostly `slides/graphics` or `B-roll` (narrated
+  explainers, product films) rarely hold a speaker's moment (-5) unless the story is in the voice.
+- `burned-in captions`: the source's own subtitles are covered by ours - a small minus (-2), never a reason to
+  skip.
+- `short` (already vertical): a Short is a complete reel on its own; pick it only when it is the original
+  source of a strong moment (no crop needed, so it looks best), never to re-post someone else's edit.
 
 Prefer variety: no more than two picks from the same channel and no two picks on the same story. Two different
 passages of the same speech, event or press conference count as the same story: pick one, even when the

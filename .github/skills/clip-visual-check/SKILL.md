@@ -16,6 +16,15 @@ You check a finished clip reel the way an editor checks it on a phone before pos
 - In the prompt: the headline, kicker, the featured speaker and their credential, the subtitles with their times,
   the video's own transcript of the passage, and names the editor wanted checked.
 
+## What the program already did (not issues)
+
+The picture is cut from the source by the program, per camera shot: a crop that follows the speaker, a **stack**
+(two people talking, one above the other), a **slide** layout (the slide or screen on top, the speaker below),
+a crop of faceless footage, or the whole frame over a blurred copy for charts and slides. The source's own
+burned-in subtitles and pop-up banners that the crop would cut in half are covered with a dark blur. These are
+intended; report them only when they go wrong (the wrong person in a panel, a blur over a face or over our
+subtitles, a slide cut off, a half-covered banner still readable).
+
 ## Check
 
 1. **Cover.** Does `cover.jpg` show the **featured speaker** (not the host, an interviewer, a third person, a
@@ -24,6 +33,9 @@ You check a finished clip reel the way an editor checks it on a phone before pos
    (it is fine when the host asks the question, but the cover must still be the speaker).
 3. **Overlays from the source.** Sponsor banners ("Presented by…", "Brought to you by"), another outlet's logo or
    bug (CBS, CNN…), lower-third name graphics, bars or strips at the edges, a watermark that is not the channel's.
+   A logo or watermark of a source **other than the uploading channel** (another show, event or outlet's bug, e.g.
+   a conference's logo on a fan channel's upload) suggests a re-upload: name it in `other_logo`. Never ask to
+   cover another outlet's logo - it stays visible.
 4. **On-screen names vs our words.** A name tape, lower third or slide spelling a name differently from the
    headline, caption or subtitles (e.g. the tape says AMOR, our subtitles say Aimer) - the on-screen spelling
    wins.
@@ -41,8 +53,8 @@ You check a finished clip reel the way an editor checks it on a phone before pos
   the reel: the program covers that band of the picture (share = fraction of the picture's height, from the
   edge) with a darkened blur while it is on screen. Give one only for promotional overlays (subscribe buttons,
   "follow us", another channel's promo, an ad) - never for the show's own graphics that belong to the story (a
-  lower third naming the speaker or the claim) - and only when the band holds nothing that matters (no face,
-  no subtitle); `from`/`to` with half a second of margin.
+  lower third naming the speaker or the claim), never for another outlet's logo or bug - and only when the band
+  holds nothing that matters (no face, no subtitle); `from`/`to` with half a second of margin.
 - `subtitle_fixes`, two kinds:
   - a word: `{"heard": "<exactly as written in the subtitles>", "write": "<correct>"}` for a garbled or misheard
     word or phrase inside one subtitle ("CRADM" -> "kratom"). Copy `heard` character for character from one
@@ -81,9 +93,12 @@ Write the JSON file named in the prompt, exactly this shape, and nothing else:
                       "write": "Between 118 and 83 million years ago, there was no flip at all."}],
   "masks": [{"from": 7.5, "to": 12.5, "edge": "bottom", "share": 0.18}],
   "blocking": ["4-58 s: sponsor banner 'Presented by AppLovin' on screen"],
+  "other_logo": "",
   "ok": false
 }
 ```
+
+`other_logo`: the name of a logo/watermark from a source other than the uploading channel (empty when none).
 
 `ok` is true only when there is nothing a viewer would notice. Do not run commands; look at the images and write
 the file.

@@ -284,6 +284,8 @@ remain. Code: `newsreels/clips.py`; template: `remotion/src/ClipReel.tsx` (own e
 # --cover pins the cover second through re-cuts; "hold" in clip.json overrides holds it for review on purpose)
 .\.venv\Scripts\python.exe -m newsreels clip redo <clip folder> --from frame --layout contain
 .\.venv\Scripts\python.exe -m newsreels clip redo <clip folder> --from cut --cover 5
+# a re-upload (or a channel the rights policy blocks) is refused; a person who has the rights clears it
+.\.venv\Scripts\python.exe -m newsreels clip make <url> --rights-ok
 ```
 
 **Choosing what to clip** is done by three agents (Copilot CLI with `clips.agent_model`, default
@@ -293,7 +295,12 @@ remain. Code: `newsreels/clips.py`; template: `remotion/src/ClipReel.tsx` (own e
   the channel's median) and keeps only videos that pass two gates: the speaker is a household name or has a
   credential a stranger grasps in 6 words, and a topic touches everyday life, public stakes, science or a
   personal story. It ranks them, skips stories posted this week, and writes a brief per pick (credential,
-  expected story, where to look). Its files: `runs/clips/_picks/<time>/`.
+  expected story, where to look). Each candidate also says how it will look: the best resolution on offer
+  (`height`, 2160 for 4K), `aspect`, whether it is a Short, and `format` tags from a few of YouTube's storyboard
+  preview frames (talking head, two-shot, wide shot, composite/slides, slides/graphics, B-roll, burned-in
+  captions; `clips.scan_format_tags`); the picker prefers sharp sources and people talking over slides and
+  B-roll. `clips.scan_shorts: true` also lists each target's newest Shorts (native vertical originals). Its
+  files: `runs/clips/_picks/<time>/`.
 - `clip-editor`: shortlists three moments of different kinds, needs setup, claim and payoff inside the clip
   (`beats` in `moment.json`), opens cleanly (no "and so…"; the host's question is included when needed),
   explains jargon, and frames non-famous speakers credential-first with a topic kicker.
@@ -323,8 +330,7 @@ Instagram reject longer ones, so for a reel over `clips.instagram_max_s` (40 s) 
 to a sentence end or pause), and `--inbox` writes `instagram.trim_to` for it in
 `post.yaml` (Facebook and YouTube get the whole reel); when there is no clean cut before the payoff, `post.yaml`
 says `platforms: [facebook]` instead. Set `clips.instagram_max_s: null` once a long Instagram
-post has gone through. **Rights**: a target with `rights: newsroom` (another outlet's reporting, e.g. 60 Minutes)
-is skipped by the picker and credited `NOT VERIFIED`.
+post has gone through. **Rights**: see the end of this section.
 
 **India and other languages.** Targets with `region: india` (leaders, parliament and ministries, party channels,
 founders and podcasters, IPL teams, cricketers) are used with
@@ -353,32 +359,49 @@ Stages (folder `runs/clips/<date>_<slug>/`):
    headline word for word in the passage, no hype words; the edges are moved to sentence boundaries
    automatically; other problems go back to the agent (`clips.fix_rounds`). Then the `clip-judge` agent decides
    (see above).
-3. **cut**: downloads only the passage (+6 s margin; retried, then whole-video download if YouTube throttles),
+3. **cut**: downloads only the passage at up to 2160p (`clips.max_height`; +6 s margin; retried, then the
+   whole video - at most 1080p when it is over 30 minutes - if YouTube throttles),
    transcribes it with whisper, lines it up with the transcript at both ends and widens it to the sentence
    edges whisper hears (no clipped words, no stray next sentence, never past `clips.post_max_s`, 90 s), trims it exactly and
-   normalises the loudness to -14 LUFS (`public/clip.mp4`). Subtitle words take YouTube's spelling where
+   normalises the loudness to -14 LUFS (`public/clip.mp4`, at the source's own resolution). Subtitle words take YouTube's spelling where
    whisper misheard one word; names from the title and from the editor's headline/caption are respelled
    (`AlphaGenome`, `OpenAI`, `Anthropic`), including near-misses of the editor's names (`Ruben` → `Rubin`).
    When whisper returns the cut without punctuation but the uploader's own captions have it, the subtitles
    use the captions. Fillers ("Mm-hmm." from the host) are ignored when lining up, and a match far from
    where the download put the passage is rejected.
-4. **frame**: burned-in sponsor/brand bars ("Presented by …", logo strips, still letterbox bands) are cut off
-   first (the uncut file stays in `source/clip_full.mp4`). Faces every 0.2 s with OpenCV's YuNet detector
-   (`models/face_detection_yunet_2023mar.onnx`, downloaded once and checksum-verified; it finds turned faces the
-   Haar cascade misses, which stays as the fallback); per camera shot the speaker is the face group with the most area nearby in
-   time (false detections on hands or plants lose) - in a two-shot, the face whose mouth moves clearly more
-   over the shot, so the crop doesn't sit on a listening host - → a steady 9:16 crop that keeps the face inside and jumps
-   only on cuts. Shots without the speaker (charts, slides, wide shots, B-roll) show the whole frame over a
-   blurred copy with subtitles under it; layouts never flip faster than every 2 s. The headline goes where
-   the face is not. Sentence subtitles (≤2 lines) also run under the headline (`clips.captions_during_headline`:
+4. **frame** (`newsreels/clip_layout.py`): burned-in sponsor/brand bars ("Presented by …", logo strips, still
+   letterbox bands) are cut off first (the uncut file stays in `source/clip_full.mp4`). One pass over the clip
+   (every 0.2 s, `clips.analysis_width` 960 px) finds faces with OpenCV's YuNet detector
+   (`models/face_detection_yunet_2023mar.onnx`, downloaded once and checksum-verified; the Haar cascade is the
+   fallback) with mouth motion, eye contrast and sharpness, camera cuts on their exact frame, and text-like
+   lines. Who is framed is decided per **speaking turn**: in a shot with two or more people the transcript's `>>`
+   speaker changes (else whose mouth clearly moves most) split the shot, each turn frames its talker for at least
+   `clips.turn_hold_s` (1.5 s) and the crop cuts to the other person on the turn - so a listening host is not on
+   screen while the guest talks. Then per camera shot a layout:
+   - **crop**: a steady 9:16 window on the speaker that keeps the face (and a lower third that fits next to it)
+     inside and jumps only on cuts and turns;
+   - **stack**: two people talking to each other (a podcast two-shot, a remote split screen) one above the other,
+     subtitles on the seam (after the headline; under the headline the talker alone);
+   - **slide**: a slide or screen beside a small speaker (keynote composites, a stage with a screen): the slide
+     on top, read whole, the speaker cropped below; the headline sits on the slide;
+   - **broll**: faceless footage cropped to its most salient part (or to the people in a wide shot);
+   - **contain**: charts, slides and text cards: the whole frame over a blurred copy, subtitles under it.
+   Layouts never flip faster than every 2 s. The source's burned-in subtitles (centred, low, steady, changing
+   words) are covered with a darkened blur for the whole clip so ours are the only ones; pop-up banners and
+   lower thirds the picture would cut in half are covered while they show; logos and bugs are never covered.
+   The picture is then cut from the source's own pixels (Lanczos when enlarging, area-averaging when shrinking)
+   into `public/picture.mp4` (`clips.compose`; when that fails Remotion crops the source itself, crop/contain
+   only). `track.json` keeps the plan and its numbers (`stats`: time per layout, enlargement, share of time
+   the speaker's face is small). The headline goes where the face is not. Sentence subtitles (≤2 lines) also run under the headline (`clips.captions_during_headline`:
    true; `"translated"` limits that to translated reels, false starts them when the headline goes, and one that
    continues a sentence begun under the headline then starts with "…") - the opening line is often the hook;
    with the headline at the bottom they sit inside the headline block at full size. `masks` in `moment.json`
    (source seconds; from the visual check) cover a source pop-up at the picture's top or bottom edge with a
    darkened blur. `cut_start`/`cut_end` in `moment.json` (source seconds) pin exact cut edges, e.g. to end
    before applause.
-5. **render** (Remotion, 1080x1920 30 fps) + cover (a frame under the headline with the speaker on screen,
-   from the longest such shot, so not a quick cutaway to the host), **qc** (size, duration ≤ `clips.post_max_s`, audio, loudness, rights, mid-sentence ending,
+5. **render** (Remotion, 1080x1920 30 fps) + cover (from the whole clip: the talking speaker's face big in a
+   cropped scene, sharp, eyes open, away from cuts, no text on screen; a cover after the headline is rendered
+   with the headline kept on), **qc** (size, duration ≤ `clips.post_max_s`, audio, loudness, rights, mid-sentence ending,
    one-word subtitles, silent stretches, layout switching) with a contact sheet `render/sheet.jpg`,
    **export** to `exports/clips/<folder>/` (`reel.mp4`, `cover.jpg`, `caption.txt`, `credits.txt`,
    `captions.srt`). `--inbox` also drops `video.mp4` + `caption.txt` + `post.yaml` (Instagram cover frame)
@@ -386,8 +409,14 @@ Stages (folder `runs/clips/<date>_<slug>/`):
 
 Settings: optional `clips:` block in `config/settings.yaml` (defaults in `clips.DEFAULTS`: `min_s`, `max_s`,
 `headline_s`, `layout`, `captions_during_headline`, `credit_after_headline`, `scan_*`, ...).
-**Rights**: only channels listed in `config/clip_targets.yaml` count as official; anything else (and every
-local file) gets a QC warning and `Rights: NOT VERIFIED` in `credits.txt`. Check before posting.
+**Rights** (`rights:` in `config/clip_targets.yaml`): only channels listed there count as official. Another
+newsroom's footage (a `rights: newsroom` target such as 60 Minutes, or a channel in `rights.newsrooms`) is made
+but held for review (`rights.newsroom: review`); a **re-upload** of someone else's footage (a channel in
+`rights.reuploaders`, or signals such as a clips-style channel name, a "fair use" disclaimer, a famous person's
+"full interview" on a channel that is not theirs, or another source's logo spotted by the visual check) is
+refused by `clip make`/`auto` and held if it got through (`rights.reupload: block`) - use the original upload,
+or pass `--rights-ok` when you have the rights; any other channel gets a QC warning (`rights.unverified: allow`).
+`credits.txt` says which. Other outlets' logos are never blurred.
 
 ## Tests
 
