@@ -163,3 +163,14 @@ def test_ffmpeg_fallback_photo_shots_last_their_full_length(tmp_path):
                             "stream=nb_read_frames", "-of", "csv=p=0", str(out)], capture_output=True,
                            text=True).stdout.strip()
         assert int(n) == 10, (name, n)
+
+
+def test_small_speakers_in_clips_get_a_closer_crop_and_stats_avoid_faces():
+    m = {"kind": "clip", "path": "c.mp4", "duration": 10, "px": [1920, 1080], "box": [0, 0, 1, 1],
+         "track": [[0, 0.5, 0.6], [10, 0.5, 0.6]], "subj": [[t, 0.47, 0.55, 0.06, 0.08] for t in range(10)],
+         "fs": [[t, [[0.47, 0.55, 0.06, 0.08]]] for t in range(10)], "faces": [[0.47, 0.55, 0.06, 0.08]]}
+    shot = timeline._variant(m, 0, 0, 3.0, 1)
+    assert shot["fit"] == "cover" and shot["zoom"][0] > 1.3           # face 8% of the height -> move in
+    assert max(shot["zoom"]) * timeline._upscale(m) <= 2.5 + 1e-6       # never past the upscale cap
+    assert timeline._variant({**m, "fs": []}, 0, 0, 3.0, 1)["zoom"][0] == 1.0
+    assert timeline._has_face(m, shot) and not timeline._has_face(m, {"kind": "video", "fit": "contain"})

@@ -74,7 +74,7 @@ export const PlainStat: React.FC<{stat: Stat}> = ({stat}) => {
   const arrowColor = stat.direction === 'up' ? '#34D399' : '#F87171';
   return (
     <AbsoluteFill>
-      <div style={{position: 'absolute', top: STAT_TOP, left: 0, right: 0, display: 'flex', justifyContent: 'center',
+      <div style={{position: 'absolute', top: stat.top ?? STAT_TOP, left: 0, right: 0, display: 'flex', justifyContent: 'center',
         opacity: Math.min(1, pop * 1.3), transform: `translateY(${(1 - pop) * 16}px)`}}>
         <div style={{background: 'rgba(0,0,0,0.55)', borderRadius: 24, padding: '14px 40px 18px', textAlign: 'center'}}>
           <div style={{fontFamily: BODY, fontWeight: 800, fontSize: 104, color: 'white', lineHeight: 1.05}}>

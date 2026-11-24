@@ -254,6 +254,7 @@ render:
   max_photo_uses: 2   # an item stands in for a repeated photo only while it has been shown fewer times than this
   max_upscale: 2.5    # zooms stop where the source would be enlarged more than this (soft, blocky frames)
   contain_upscale: 3.2  # sources needing more than this just to fill 9:16 are shown whole on a blurred copy
+  clip_face_height: 0.15  # clips: zoom in (within max_upscale) until the speaker's face is this share of the frame height
   stack: true         # two people too far apart for one 9:16 crop: split screen (false: show the whole frame)
   fresh_hours: 6      # "JUST IN" badge only when the newest source is this recent
   review_agent: true  # an agent looks at a 1-frame-per-second sheet and the heard transcript

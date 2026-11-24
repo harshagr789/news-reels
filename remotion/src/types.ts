@@ -45,7 +45,8 @@ export type Shot = {
   panels?: Panel[];
 };
 
-export type Stat = {value: string; label: string; direction: 'up' | 'down' | 'none'; at: number};
+export type Stat = {value: string; label: string; direction: 'up' | 'down' | 'none'; at: number;
+  top?: number};  // card top (px); set lower when faces fill the middle of the frame
 
 export type Segment = {
   role: 'hook' | 'beat' | 'outro';

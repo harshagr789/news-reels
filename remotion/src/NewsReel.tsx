@@ -387,7 +387,7 @@ const StatCard: React.FC<{stat: Stat; brand: Brand}> = ({stat, brand}) => {
   const arrowColor = stat.direction === 'up' ? '#22E07A' : '#FF4D4D';
   return (
     <AbsoluteFill>
-      <div style={{position: 'absolute', top: STAT_TOP, left: 0, right: 0, display: 'flex', justifyContent: 'center',
+      <div style={{position: 'absolute', top: stat.top ?? STAT_TOP, left: 0, right: 0, display: 'flex', justifyContent: 'center',
         transform: `scale(${0.6 + 0.4 * pop})`, opacity: Math.min(1, pop * 1.4)}}>
         <div style={{background: 'rgba(10,12,18,0.82)', border: `5px solid ${brand.accent}`, borderRadius: 28,
           padding: '18px 44px 22px', textAlign: 'center', boxShadow: '0 16px 50px rgba(0,0,0,0.55)', minWidth: 520}}>

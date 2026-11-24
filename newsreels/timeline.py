@@ -226,8 +226,31 @@ def _photo_cover(base: dict, m: dict, style: str, cap: float) -> dict:
     return shot
 
 
+def _has_face(m: dict | None, sh: dict) -> bool:
+    """Whether a shot shows a face where the stat card would sit (framed people are placed around 42% height)."""
+    if not m or sh.get("kind") == "card" or sh.get("fit") == "contain":
+        return False
+    return bool(m.get("faces") or any(f for _, f in (m.get("fs") or [])))
+
+
+STAT_LOW = 1330  # stat card top when faces fill the middle: under the captions, above the platform's buttons
+
+
+def _face_zoom(m: dict, t0: float, t1: float, target: float) -> float:
+    """Zoom at which the clip's main face (median over [t0, t1]) is `target` of the frame height; 1 when the
+    clip has no faces there or they are already that big."""
+    from .reframe import window
+    hs = sorted(max(f[3] for f in faces) for t, faces in (m.get("fs") or [])
+                if faces and t0 - 1e-6 <= t <= t1 + 1e-6)
+    if not hs or not m.get("px") or target <= 0:
+        return 1.0
+    _, wh = window(m["px"], _box(m))
+    frac = hs[len(hs) // 2] / max(1e-6, wh)
+    return max(1.0, target / max(1e-6, frac))
+
+
 def _variant(m: dict | None, v: int, n: int, dur: float, block: int, cap: float = 2.5,
-             contain_at: float = 3.2, stack_on: bool = True) -> dict:
+             contain_at: float = 3.2, stack_on: bool = True, face_target: float = 0.15) -> dict:
     """Shot description for media `m`; v = which of `block` consecutive shots of the same item this is.
     `cap`: largest enlargement zooms may reach; `contain_at`: sources that would need more than this just to
     fill the frame are shown whole on a blurred backdrop instead; `stack_on`: allow split-screen two-shots
@@ -259,6 +282,9 @@ def _variant(m: dict | None, v: int, n: int, dur: float, block: int, cap: float 
         shot = {**vid, "fit": "cover", "pos": crop["pos"], "origin": crop["origin"], "zoom": zoom}
         if framed and m.get("track"):
             zmax = track_zoom(m, m["track"], trim, end, _box(m))
+            zf = _face_zoom(m, trim, end, face_target)
+            if zf > zoom[0]:  # a small speaker (press conference wide shot): move in towards the face
+                zoom = _zoom_cap([zf, zf * 1.04], m, cap)
             shot.update({"px": list(m["px"]), "box": _box(m), "track": track_slice(m["track"], trim, end),
                          "zoom": [round(max(1.0, min(z, zmax)), 3) for z in zoom]})
         return shot
@@ -525,7 +551,8 @@ def build_timeline(story: Story) -> dict:
             sh = _variant(media.get(mid) if mid != "card" else None, v, len(shots), b1 - b0, block,
                           cap=float(s.get("render.max_upscale", 2.5)),
                           contain_at=float(s.get("render.contain_upscale", 3.2)),
-                          stack_on=bool(s.get("render.stack", True)))
+                          stack_on=bool(s.get("render.stack", True)),
+                          face_target=float(s.get("render.clip_face_height", 0.15)))
             if sh.get("fit") == "contain" and isinstance(g.get("stat"), dict):
                 sh["compact"] = True  # keep the whole chart above the stat card
                 if sh.get("view"):
@@ -543,6 +570,9 @@ def build_timeline(story: Story) -> dict:
             seg["stat"] = {"value": str(g["stat"].get("value", "")), "label": str(g["stat"].get("label", "")),
                            "direction": g["stat"].get("direction", "none"),
                            "at": round(min(end - 0.8, start + 0.35), 3)}
+            under = [sh for sh in shots if sh["seg"] == i and sh["end"] > seg["stat"]["at"]]
+            if any(_has_face(media.get(sh["media"]), sh) for sh in under):
+                seg["stat"]["top"] = STAT_LOW  # faces sit where the stat card goes: put it under the captions
         segments.append(seg)
     shots[-1]["end"] = round(total, 3)  # the last shot runs on under the closing card
     seg_bounds = [(sg["start"], sg["end"]) for sg in segments]
