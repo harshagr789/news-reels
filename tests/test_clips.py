@@ -734,3 +734,48 @@ def test_re_uploads_are_blocked_and_newsroom_footage_is_held(monkeypatch, tmp_pa
     assert clips.read_json(tmp_path / "x" / "clip.json")["status"].startswith("blocked: ")
     d = clips.new_clip("https://www.youtube.com/watch?v=abcdefghijk", None, {"rights_ok": True}, name="y")
     assert clips.check_rights(d)["status"] == "reupload"
+
+
+def test_exact_cut_lands_on_the_cut_frame_between_the_samples_ffmpeg_kept():
+    import numpy as np
+    from newsreels import clip_layout as cl
+    assert [cl._last_frame(i, 5.0, 30) for i in (0, 1, 113)] == [2, 8, 680]   # fps=5 keeps frame 6i + 2
+    diff = np.zeros(900)
+    diff[680 - 1] = 50.0                 # the picture changes into frame 680 (22.667 s), shown as sample 113
+    assert cl.cut_frames(diff, {113}, 5.0) == {113: 22.667}
+    diff[:] = 0
+    diff[675 - 1] = 50.0                 # a cut right after sample 112 (frame 674) is still sample 113's cut
+    assert cl.cut_frames(diff, {113}, 5.0) == {113: 22.5}
+    # the crop jumps on the cut frame even when it comes after the sample's nominal time (113 / 5 = 22.6 s)
+    keys = clips.track_from_samples([[[0.2, 0.3, 0.1, 0.15]]] * 113 + [[[0.75, 0.3, 0.1, 0.15]]] * 10, {113}, 5.0,
+                                    0.316, cut_times={113: 22.667})
+    assert next(t for t, x in keys if abs(x - 0.8) < 0.03) == 22.667
+
+
+def test_scan_keeps_shorts_listed_without_a_duration(monkeypatch):
+    from datetime import date
+    today = date.today().isoformat()
+    monkeypatch.setitem(clips.DEFAULTS, "scan_shorts", True)
+    monkeypatch.setitem(clips.DEFAULTS, "scan_format_tags", False)
+
+    def ytdl(job, *a, **kw):
+        if job == "latest":
+            return {"videos": [] if a[2] == "videos" else [{"id": "s1", "url": "s1"}, {"id": "s2", "url": "s2"}]}
+        return {"url": a[0], "upload_date": today, "duration": {"s1": 45, "s2": 600}[a[0]], "has_en_auto": True,
+                "channel": "C", "width": 1080, "height": 1920}
+    monkeypatch.setattr(clips, "ytdl", ytdl)
+    monkeypatch.setattr(clips, "seen_ids", dict)
+    monkeypatch.setattr(clips, "load_targets", lambda: [{"name": "A", "channels": ["c"]}])
+    rows = clips.scan(days=3, per=4)
+    assert [(r["url"], r["short"], r["height"]) for r in rows] == [("s1", True, 1080)]   # s2: too long for a Short
+
+
+def test_logo_hold_respects_rights_ok_and_the_uploaders_own_bug():
+    info = {"channel": "CNBC Television", "handle": "@CNBCtelevision"}
+    rights = {"status": "newsroom", "action": "review"}
+    c = {"kind": "url", "overrides": {}}
+    assert "another source's logo (TomorrowX)" in clips.logo_hold("TomorrowX", info, c, rights).replace(" on screen", "")
+    assert clips.logo_hold("CNBC", info, c, rights) is None                     # its own bug
+    assert clips.logo_hold("TomorrowX", info, {**c, "overrides": {"rights_ok": True}}, rights) is None
+    assert clips.logo_hold("TomorrowX", info, c, {"status": "official"}) is None
+    assert "Uploaded by: CNBC Television (@CNBCtelevision)" in clips.uploader_note(info)

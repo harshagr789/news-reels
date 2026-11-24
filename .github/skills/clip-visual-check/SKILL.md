@@ -33,7 +33,8 @@ subtitles, a slide cut off, a half-covered banner still readable).
    (it is fine when the host asks the question, but the cover must still be the speaker).
 3. **Overlays from the source.** Sponsor banners ("Presented by…", "Brought to you by"), another outlet's logo or
    bug (CBS, CNN…), lower-third name graphics, bars or strips at the edges, a watermark that is not the channel's.
-   A logo or watermark of a source **other than the uploading channel** (another show, event or outlet's bug, e.g.
+   A logo or watermark of a source **other than the uploading channel** (the prompt names it: "Uploaded by";
+   its own logo or bug never counts) (another show, event or outlet's bug, e.g.
    a conference's logo on a fan channel's upload) suggests a re-upload: name it in `other_logo`. Never ask to
    cover another outlet's logo - it stays visible.
 4. **On-screen names vs our words.** A name tape, lower third or slide spelling a name differently from the
