@@ -276,7 +276,7 @@ def make_video(story: Story, log) -> dict:
                             "until ok:\n- " + "\n- ".join(errs), resume=res.session_id, name=f"video-fix-{tries}",
                             **kw)
             errs, warns, v = check_video(story, info, cards)
-        polish = [w for w in warns if any(k in w for k in POLISH)]
+        polish = [w for w in warns if any(k in w for k in POLISH) and "nothing stronger" not in w]
         if not errs and polish:
             log(f"video: polishing {len(polish)} weak spot(s)", story.name)
             good = out.read_text(encoding="utf-8")

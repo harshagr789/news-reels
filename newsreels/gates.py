@@ -475,6 +475,7 @@ def framing(tl: dict, info: dict[str, dict]) -> tuple[list[tuple[str, str, str]]
     narr = float(tl.get("narrationEnd") or total)
     boxed = dark = 0.0
     worst_up, cut_faces, lost, samples = 1.0, 0, 0, 0
+    soft: dict[str, list[str]] = {}
     for j, sh in enumerate(shots):
         end = sh["end"] if j + 1 < len(shots) else total
         d = max(0.0, min(end, narr) - sh["start"])
@@ -502,20 +503,25 @@ def framing(tl: dict, info: dict[str, dict]) -> tuple[list[tuple[str, str, str]]
             out.append(("upscale", "defect", f"{tag} enlarges its source {up:.1f}x (blocky); limit "
                         f"{float(cfg('max_upscale_fail')):.1f}x"))
         elif up > float(cfg("max_upscale_warn")):
-            out.append(("upscale", "warn", f"{tag} enlarges its source {up:.1f}x (may look soft)"))
+            soft.setdefault("upscale", []).append(f"{j + 1} ({mid} {up:.1f}x)")
         try:
             q = _shot_quality(sh, m, d)
         except Exception:  # noqa: BLE001 - a scoring hiccup must not stop QC
             continue
         cut_faces += q["cut"]
         if q["cut"]:
-            out.append(("face_cut", "warn", f"{tag}: {q['cut']} face(s) cut off by the crop"))
+            soft.setdefault("face_cut", []).append(f"{j + 1} ({mid}, {q['cut']})")
         if sh.get("kind") == "video" and sh.get("fit", "cover") == "cover" and q["n"]:
             lost += q["lost"]
             samples += q["n"]
             if q["n"] >= 2 and q["lost"] / q["n"] > float(cfg("max_subject_lost")):
-                out.append(("subject_lost", "warn", f"{tag}: the clip's subject is outside the crop for "
-                            f"{q['lost'] / q['n']:.0%} of the shot"))
+                soft.setdefault("subject_lost", []).append(f"{j + 1} ({mid}, {q['lost'] / q['n']:.0%})")
+    # per-shot soft findings: one line each, listing the shots (a crowd clip repeated 4 times is one note)
+    what = {"upscale": f"source enlarged more than {float(cfg('max_upscale_warn')):.1f}x (may look soft) in shot(s)",
+            "face_cut": "face(s) cut off by the crop in shot(s)",
+            "subject_lost": "the clip's subject is outside the crop for much of shot(s)"}
+    for code, rows in soft.items():
+        out.append((code, "warn", f"{what[code]} {', '.join(rows)}"))
     if narr and boxed / narr > float(cfg("max_boxed_share")):
         out.append(("boxed", "warn", f"{boxed / narr:.0%} of the reel shows boxed (contain/split-screen) pictures; "
                     f"keep it under {float(cfg('max_boxed_share')):.0%} with full-frame photos/clips"))

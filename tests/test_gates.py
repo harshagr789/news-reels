@@ -178,7 +178,7 @@ def test_framing_checks():
     assert any("no source size" in m for m in defects)
     assert any("outside 0-1" in m for m in defects)
     assert any(c == "hook_boxed" for c, _, _ in found)
-    assert any(c == "upscale" and "shot 1" in m for c, _, m in found)   # 300x200 in a 1080x640 box: 3.2x x 1.05
+    assert any(c == "upscale" and "shot(s) 1 (a 3.4x)" in m for c, _, m in found)   # 300x200 in a 1080x640 box: 3.2x x 1.05
     assert metrics["boxed_share"] > 0
 
 
