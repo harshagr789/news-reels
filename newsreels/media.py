@@ -1,5 +1,6 @@
-"""Step 2: photos and official video, by driving news-media-agent with a Copilot CLI agent and a
-supervisor that checks the result and sends follow-ups for missing shots."""
+"""Step 2: photos and video, by driving news-media-agent with a Copilot CLI agent (plus this repo's `nr`
+footage tools for organiser/brand channels, news agencies, X posts and article/blog embeds), a supervisor that
+checks the result and sends follow-ups for missing shots, and a checker agent that labels every item."""
 from __future__ import annotations
 
 import re
@@ -12,20 +13,80 @@ from .state import Story
 from .util import read_json, write_json
 
 MEDIA_PROMPT = """You are the photo and video editor for a news reel. Collect media for ONE story by
-following the news-media skill in .claude/skills/news-media/SKILL.md (read it first, then follow it).
+following the news-media skill in .claude/skills/news-media/SKILL.md (read it first, then follow it), with the
+changes below.
 
 Differences from the skill text, because you run inside an automated pipeline:
 - Run the tools as `nm <command> ...` instead of `python tools.py <command> ...` (same arguments).
-  Only `nm` commands are allowed. Write channel handles as `@name` (never `/@name`, which is read as a
-  file path and refused).
-- "Read the grid image" means: open the `grid_to_look_at` file with your file viewing tool and look at it.
+  Write channel handles as `@name` (never `/@name`, which is read as a file path and refused).
+- You may also run this pipeline's footage tools, `nr <command> ...` (listed below). Only `nm` and `nr`
+  commands are allowed.
+- "Read the grid image" means: open the `grid_to_look_at` / `sheet_to_look_at` file with your file viewing
+  tool and look at it.
 - Do not ask questions; nobody is watching. Decide, and note doubts in the finish summary.
 - The story has already been researched from several sources (below). Do NOT run `nm news`.
   Read 2-3 of the article URLs below (in the order given). If a read fails or is thin, go to the next URL.
 - Register every official site below with `nm official-site <domain>` BEFORE reading its pages.
 
+SOURCES - this replaces the skill's section 4 rule "official footage only":
+- Official first: the subject's own pages and verified channel (`nm` tools), AND its organiser/league side
+  channels (Hockey India League, Tennis TV, FORMULA 1, Black Sticks ...), country brand channels ("Motorola
+  India"), videos embedded in official blog/newsroom pages (blog.google, about.fb.com mp4s) and official Shorts.
+  `nm channels` only finds the verified main channel: find the others with `nr yt-channels "<name>"`, and run
+  `nr page-media <official page>` to list videos embedded in blog/newsroom pages.
+- News sources are allowed too: news agencies and channels, rights-holder sports highlights, exec/employee/
+  journalist X posts, creators who filmed the product, photos from news-site and wire pages (ANI, PTI, IANS,
+  Reuters, AP). Allow-listed channels for this story's beat ({beat}):
+{channels}
+  Unlisted channels are allowed only when they are the original source (the organiser, the brand, the person,
+  the creator who filmed it) - never re-uploads.
+- Never: {blocked}.
+- Credits never go on the picture: the tools record each item's credit (channel/outlet) for the credits file.
+  Other outlets' logos visible in footage are acceptable - never blur, crop out on purpose or edit them away;
+  prefer moments where they are small.
+
+`nr` FOOTAGE TOOLS (use them for every video that is not the subject's own channel/page, and for wire/news
+photos; `nm clip` stays for the subject's own channel and official pages):
+  nr yt-search "<query>" [--channel @handle] [--sort date|relevance]
+        YouTube by upload date (default) or inside one channel; each result has `days_after_event` and flags
+        (STALE, Short, unlisted, ...). Blocked channels are removed.
+  nr yt-channels "<name>"          every channel with that name (organiser, league, country brand)
+  nr video-info <url>              upload time, length, resolution, vertical?, chapters, most replayed
+  nr storyboard <url> [--from 60 --to 240] [--exact]
+        contact sheet of a video WITHOUT downloading it (works for YouTube; X/news sites get a small preview)
+  nr clip <url> --start 95 --len 10 --shot "..." --why "..." [--origin wire|news|creator|social|fan]
+          [--official] [--generic]      downloads only those seconds (YouTube, X posts, news-site players, mp4)
+  nr page-media <article or blog url>   YouTube/X/mp4 videos and photos (with captions and credits) on a page
+  nr add-photo <image url> --page <page url> --shot "..." --why "..." [--credit "PTI"]
+  nr extra                          what you added (ids x01 ...);  nr extra-drop <id> --why "..." to undo
+
+VIDEO RULES:
+1. Exact event and date. The footage must show THIS event: check `days_after_event` (a STALE upload is never
+   the event) and, in the storyboard, scorebugs, captions and lower-thirds (right teams, score, names, place).
+   For a person, a clip from another recent appearance is fine only if --why says what and when it is.
+2. Storyboard before download: run `nr storyboard` and look at it; pick seconds that show the subject.
+   Skip studio/anchor shots, reporters' pieces to camera, slideshows of photos, AI-made or "LEAKED" renders,
+   re-uploads, sponsor/ad banners (news uploads often splice an ad card in), and frames whose ticker carries
+   other news.
+3. Prefer horizontal originals over templated news Shorts, and the original X post over a channel re-upload.
+   Find X posts through `nr page-media` on the articles (embedded posts), then `nr video-info`/`nr clip`.
+4. Sports: short key moments tied to the story (the goal, the wicket, the celebration, the trophy), 6-12 s
+   each - never a highlight montage. Rights-holder and organiser highlights are allowed. The reel is vertical
+   (9:16): prefer close-ups, replays and celebrations over wide broadcast shots where players are tiny.
+   Creator/product videos cut to the presenter every few seconds: pick 3-6 s product-only windows, checked
+   with `nr storyboard <url> --from a --to b --exact` (real frames of that window, not storyboard tiles).
+   Clips that cut to a presenter, a studio or a split screen are rejected by the checker.
+5. Download only what you need: 6-15 s per clip, at most 6 `nr clip` downloads. YouTube blocks bursts, so
+   work one request at a time; if a tool reports a bot check after its retries, move on to other sources.
+6. --why says what is visible and when it was filmed ("ANI: Modi and Shah flag off the train by video link,
+   23 Nov"). Generic b-roll (markets, prices, buildings): pass --generic and start --why with "GENERIC:".
+{beat_note}
+TARGET: at least {min_items} distinct usable photos/clips: the event moment itself, a shot of each central person,
+and at least one video clip when footage of the event exists.
+
 STORY: {headline}
 SUMMARY: {summary}
+EVENT DATE: {event_date}
 CENTRAL PEOPLE: {people}
 CENTRAL ORGANISATIONS / PRODUCTS / PLACES: {orgs}
 OFFICIAL SITES: {official_sites}
@@ -38,13 +99,19 @@ SUGGESTED SHOTS (adapt them):
 Start with: nm start "{title}"
 Finish with: nm finish --summary "..."  (always call finish, even if some shots are missing)."""
 
+MARKETS_NOTE = """
+MARKETS/ECONOMY STORY: there is no footage of the "event" (an index move, a price, a rate). Get clearly generic
+but on-topic b-roll from wire/news channels or photos (dealing room, ticker boards, the exchange building,
+jewellery shop, fuel pump, the central bank) and label it --generic; never present it as the day's event."""
+
 FOLLOWUP_PROMPT = """The pipeline supervisor checked your media folder:
 {problems}
 
 Keep working in the same story folder (do NOT run `nm start` again). {asks}
-Remember: real photos only, no watermarks, official footage only for video.
+Remember: real photos only, no watermarks; video from the subject's official pages/channels (`nm`) or from
+allow-listed news/organiser/creator sources with the `nr` footage tools (storyboard before download, the exact
+event and date, never a STALE or other-event video, no studio/anchor shots).
 When done, run `nm finish --summary "..."` again."""
-
 
 def media_root(story: Story) -> Path:
     return story.p("media")
@@ -60,32 +127,75 @@ def media_folder(story: Story) -> Path | None:
 
 
 def media_index(story: Story) -> list[dict]:
-    """Every kept photo and clip as m01, m02 ... (paths relative to the story folder)."""
+    """Every kept photo and clip: news-media-agent's as m01, m02 ..., then the `nr` footage tools' extras with
+    their own stable ids x01, x02 ... (paths relative to the story folder). Each item carries its source class
+    (`origin`, `rights`, `credit`), the checker's labels (`check`) and `blocked`/`duplicate_of` flags."""
+    from . import footage, media_check
     f = media_folder(story)
-    if not f:
-        return []
-    st = read_json(f / "_work" / "state.json", {}) or {}
-    rel = f.relative_to(story.dir).as_posix()
     items = []
-    for k in st.get("kept", []):
-        c = st.get("cands", {}).get(k["id"], {})
-        if not (f / k["path"]).exists():
-            continue
-        items.append({"kind": "image", "path": f"{rel}/{k['path']}", "shot": k["shot"], "why": k.get("why", ""),
-                      "credit": c.get("credit", ""), "rights": c.get("rights", "third_party"),
-                      "width": c.get("w", 0), "height": c.get("h", 0), "source_url": c.get("url", "")})
-    for c in st.get("clips", []):
-        it = _clip_item(f, rel, c, c.get("shot", ""), c.get("channel", ""), c.get("rights", "official"))
-        if it:
-            items.append(it)
+    if f:
+        st = read_json(f / "_work" / "state.json", {}) or {}
+        rel = f.relative_to(story.dir).as_posix()
+        for k in st.get("kept", []):
+            c = st.get("cands", {}).get(k["id"], {})
+            if not (f / k["path"]).exists():
+                continue
+            rights = c.get("rights", "third_party")
+            items.append({"kind": "image", "path": f"{rel}/{k['path']}", "shot": k["shot"], "why": k.get("why", ""),
+                          "credit": c.get("credit", ""), "rights": rights,
+                          "width": c.get("w", 0), "height": c.get("h", 0), "source_url": c.get("url", ""),
+                          "origin": _image_origin(rights, c.get("source", "")), "title": c.get("title", "")})
+        videos = st.get("videos", {}) or {}
+        for c in st.get("clips", []):
+            it = _clip_item(f, rel, c, c.get("shot", ""), c.get("channel", ""), c.get("rights", "official"))
+            if it:
+                v = videos.get(c.get("video"), {}) or {}
+                it.update(published=v.get("published"), title=c.get("title") or v.get("title", ""))
+                items.append(it)
+        if not items:
+            items = _manifest_items(f, rel)
+        for i, it in enumerate(items, 1):
+            it["id"] = f"m{i:02d}"
+        for it in items:
+            if it["kind"] == "clip":
+                _reclassify_clip(it)
+            it.setdefault("origin", "official" if it.get("rights") == "official" else "web")
+    items += footage.extra_items(story)
     if not items:
-        items = _manifest_items(f, rel)
-    for i, it in enumerate(items, 1):
-        it["id"] = f"m{i:02d}"
+        return []
     _annotate(story, items)
+    _block_sources(items)
+    media_check.apply_checks(story, items)
+    media_check.dedupe(story, items)
     write_json(story.p("media_index.json"), items)
     return items
 
+
+def _image_origin(rights: str, source: str) -> str:
+    if rights == "official":
+        return "official"
+    return "news" if rights == "publisher" or source == "article" else "web"
+
+
+def _reclassify_clip(it: dict) -> None:
+    """`nm clip` records every clip as official; a clip from a known news/creator channel is not."""
+    from .footage import classify
+    c = classify(it.get("credit", ""), it.get("credit", ""), it.get("source_url", ""))
+    if c.get("listed") and c["origin"] != "official":
+        it.update(origin=c["origin"], rights=c["rights"])
+    else:
+        it["origin"] = "official" if it.get("rights") == "official" else "news"
+
+
+def _block_sources(items: list[dict]) -> None:
+    """Block-listed channels (Prasar Bharati, re-uploaders, AI-avatar channels ...) are never used."""
+    from .footage import classify
+    for it in items:
+        if it.get("blocked"):
+            continue
+        c = classify(it.get("channel") or it.get("credit", ""), it.get("credit", ""), "")
+        if c.get("blocked"):
+            it["blocked"], it["blocked_why"] = True, c["blocked"]
 
 def _clip_item(f: Path, rel: str, c: dict, shot: str, credit: str, rights: str) -> dict | None:
     """A kept clip. The original (landscape) cut is preferred: the reel reframes it around its subject, which
@@ -153,7 +263,10 @@ def _blocked(it: dict) -> bool:
 
 
 def assess(story: Story) -> tuple[list[str], list[str]]:
-    """(problems, asks) for the supervisor; empty problems = good enough."""
+    """(problems, asks) for the supervisor; empty problems = good enough. Asks for what is missing: enough
+    distinct usable items, a video clip, a shot of each central person and (once the checker has labelled the
+    items) something that shows the event itself."""
+    from .footage import beat_of
     s = load_settings()
     items = media_index(story)
     d = read_json(story.p("dossier.json"), {}) or {}
@@ -161,15 +274,47 @@ def assess(story: Story) -> tuple[list[str], list[str]]:
     f = media_folder(story)
     if not f:
         return ["No media folder exists: `nm start` was never run."], ["Start the story and collect media."]
-    # every kept item counts for the reel (non-official rights are flagged at QC), except watermarked stock
+    # every kept item counts (non-official rights are flagged at QC), except blocked ones and duplicates
     usable = [x for x in items if not x.get("blocked")]
-    need = int(s.get("media.min_items", 4))
+    need = int(s.get("media.min_items", 6))
+    markets = beat_of(story) in (s.get("media.generic_beats") or ["markets"])
     if len(usable) < need:
-        problems.append(f"Only {len(usable)} photos/clips are kept; the reel needs at least {need}.")
-        if not any(x["kind"] == "clip" for x in items):
-            asks.append("Check the official sites' pages and the organisations' verified channels for footage "
-                        "of this event, and clip 2-3 moments if any exists.")
-    covered = " ".join(x["shot"].lower() for x in items)
+        problems.append(f"Only {len(usable)} distinct usable photos/clips are kept; the reel needs at least {need}.")
+    rejected = [f"{x['id']} ({x['blocked_why']}{': ' + x['check']['note'] if (x.get('check') or {}).get('note') else ''})"
+                for x in items if x.get("blocked_why")]
+    if rejected and len(usable) < need:
+        asks.append("Not usable: " + "; ".join(rejected[:6]) + ". Replace them with different material, or re-clip "
+                    "only the clean seconds the notes point to (`nr storyboard <url> --from a --to b --exact`).")
+    if sum(x["kind"] == "clip" for x in usable) < int(s.get("media.min_clips", 1)):
+        problems.append("No usable video clip yet.")
+        if markets:
+            asks.append("This is a markets/economy story: find generic but on-topic b-roll video (dealing room, "
+                        "ticker board, exchange building, jewellery shop, fuel pump) on wire/news channels with "
+                        "`nr yt-search`, preview it with `nr storyboard`, and `nr clip` 6-10 s with --generic.")
+        else:
+            asks.append("Find footage of the event: the organisations' official pages and side channels "
+                        "(`nr yt-channels`), videos embedded in the articles (`nr page-media <url>`: X posts, "
+                        "YouTube), and allow-listed news/organiser channels (`nr yt-search \"<event>\"`, also "
+                        "with --channel). Check `days_after_event`, look at `nr storyboard`, then `nr clip` 6-12 s "
+                        "of the key moments. If no footage of this event exists, say so in the finish summary.")
+    hay = " ".join(f"{x.get('shot', '')} {x.get('why', '')} {x.get('title', '')}" for x in usable).lower()
+    for p in ((d.get("entities") or {}).get("people") or [])[:2]:
+        last = p.split()[-1].lower()
+        if len(last) > 2 and not re.search(rf"\b{re.escape(last)}\b", hay):
+            problems.append(f"Nothing shows {p}.")
+            asks.append(f"Add a photo or clip of {p} (at this event if possible, else a recent portrait), "
+                        "identified by its caption or page, and name them in --shot.")
+    labelled = [x for x in usable if x.get("check")]
+    static = [x for x in labelled if (x["check"] or {}).get("category") in ("building", "logo")]
+    if len(labelled) >= 4 and len(static) / len(labelled) > float(s.get("media.max_static_share", 0.5)):
+        problems.append(f"{len(static)} of {len(labelled)} usable items are buildings or logos.")
+        asks.append("Replace some buildings/logos with people and activity: " + (
+            "traders at screens, a dealing room, ticker boards, shoppers, a fuel pump, the product in hand"
+            if markets else "the people involved, the event itself, the product or place in use") + ".")
+    if not markets and labelled and not any((x["check"] or {}).get("relevance") == "exact" for x in labelled):
+        problems.append("Nothing shows the event itself (the checker rated no item an exact match).")
+        asks.append("Find the moment itself: " + (d.get("what_happened") or d.get("headline") or "")[:220])
+    covered = " ".join(x["shot"].lower() for x in usable)
     missing = [sh for sh in d.get("shot_ideas", []) if not _overlap(sh, covered)]
     if missing and len(usable) < need:
         asks.append("Shots still uncovered: " + "; ".join(missing[:4]) + ". Try different, more visual queries.")
@@ -183,7 +328,24 @@ def _overlap(shot: str, covered: str) -> bool:
     return bool(terms) and sum(t in covered for t in terms) >= max(1, len(terms) // 2)
 
 
+def _channels_text(beat: str) -> str:
+    from .footage import beat_channels
+    rows = []
+    for c in beat_channels(beat):
+        h = f" ({c['handle']})" if c.get("handle") else ""
+        note = f" - {c['note']}" if c.get("note") else ""
+        rows.append(f"  - {c['name']}{h}: {c.get('origin', 'news')}{note}")
+    return "\n".join(rows) or "  (none listed)"
+
+
+def _blocked_text() -> str:
+    s = load_settings()
+    return str(s.get("sources.blocked_summary") or "re-uploads, AI-avatar channels, studio packages")
+
+
 def brief(story: Story) -> str:
+    from .footage import beat_of, event_date
+    s = load_settings()
     d = read_json(story.p("dossier.json"), {}) or {}
     from .articles import sources as list_sources
     good = {x["id"]: x for x in list_sources(story) if x["status"] == "ok"}
@@ -191,7 +353,12 @@ def brief(story: Story) -> str:
     ranked = sorted(d.get("sources", []), key=lambda x: order.get(x.get("role"), 3))
     urls = [good[x["id"]]["url"] for x in ranked if x["id"] in good][:6]
     ent = d.get("entities", {}) or {}
+    beat = beat_of(story)
+    ev = event_date(story)
     return MEDIA_PROMPT.format(
+        beat=beat, channels=_channels_text(beat), blocked=_blocked_text(),
+        beat_note=MARKETS_NOTE if beat in (s.get("media.generic_beats") or ["markets"]) else "",
+        min_items=int(s.get("media.min_items", 6)), event_date=ev.isoformat() if ev else "unknown",
         headline=d.get("headline", story.spec.get("title", "")), summary=d.get("summary", ""),
         people=", ".join(ent.get("people", [])[:3]) or "-",
         orgs=", ".join((ent.get("organisations", []) + ent.get("products", []) + ent.get("places", []))[:6]) or "-",
@@ -202,15 +369,17 @@ def brief(story: Story) -> str:
 
 
 def run_media(story: Story, log) -> dict:
-    """Run the media agent, then supervise: up to N follow-ups for missing material."""
+    """Run the media agent, supervise it (follow-ups for missing material), then let the checker agent label
+    every item (wrong/stale/other-event items are blocked) and send one more follow-up if that left gaps."""
+    from . import media_check
     s = load_settings()
     nma = s.path("news_media_agent")
     root = media_root(story)
     root.mkdir(parents=True, exist_ok=True)
     profile = story.p("_chrome_profile")
     env = {"NEWSMEDIA_OUT": root, "NEWSMEDIA_PROFILE": profile, "NEWS_MEDIA_AGENT": nma,
-           "NEWSMEDIA_PYTHON": s.get("paths.media_python", "python")}
-    allow = ["shell(nm:*)"]
+           "NEWSMEDIA_PYTHON": s.get("paths.media_python", "python"), "NEWSREELS_STORY": story.dir}
+    allow = ["shell(nm:*)", "shell(nr:*)"]
     timeout = float(s.get("agents.timeout_min.media", 45))
     logf = story.p("logs", "media.log")
     session = story.stage("media").get("session")
@@ -223,17 +392,39 @@ def run_media(story: Story, log) -> dict:
         res = run_agent(brief(story), cwd=nma, log=logf, allow=allow, add_dirs=[root], timeout_min=timeout,
                         env=env, name="media")
     story.set_stage("media", session=res.session_id)
-    rounds = 0
+
+    def follow_up(problems, asks, n):
+        log(f"media supervisor round {n}: {' '.join(problems)}")
+        return run_agent(FOLLOWUP_PROMPT.format(problems="\n".join(f"- {p}" for p in problems),
+                                                asks=" ".join(asks) or "Fill the gaps you can."),
+                         cwd=nma, log=logf, allow=allow, add_dirs=[root], timeout_min=timeout / 2, env=env,
+                         resume=res.session_id, name=f"media-followup-{n}")
+
+    rounds, max_rounds = 0, int(s.get("media.max_followups", 2))
     problems, asks = assess(story)
-    while problems and rounds < int(s.get("media.max_followups", 2)):
+    while problems and rounds < max_rounds:
         rounds += 1
-        log(f"media supervisor round {rounds}: {' '.join(problems)}")
-        res = run_agent(FOLLOWUP_PROMPT.format(problems="\n".join(f"- {p}" for p in problems),
-                                               asks=" ".join(asks) or "Fill the gaps you can."),
-                        cwd=nma, log=logf, allow=allow, add_dirs=[root], timeout_min=timeout / 2, env=env,
-                        resume=res.session_id, name=f"media-followup-{rounds}")
-        problems, asks = assess(story)
+        res = follow_up(problems, asks, rounds)
+        new, asks = assess(story)
+        stuck, problems = new == problems, new
+        if stuck:  # the agent could not fix these; asking again wastes a round
+            break
+    check = {}
+    if s.get("media.check", True) and media_folder(story):
+        try:
+            check = media_check.run_check(story, log)
+            problems, asks = assess(story)
+            if problems and check.get("blocked_by_check") and rounds <= max_rounds:
+                rounds += 1
+                res = follow_up(problems, asks, rounds)
+                check = media_check.run_check(story, log)
+                problems, asks = assess(story)
+        except Exception as e:  # noqa: BLE001 - labels are an enhancement; the reel can still be made
+            log(f"media check failed: {type(e).__name__}: {e}")
     shutil.rmtree(profile, ignore_errors=True)
     items = media_index(story)
-    return {"items": len(items), "clips": sum(x["kind"] == "clip" for x in items), "followups": rounds,
+    usable = [x for x in items if not x.get("blocked")]
+    return {"items": len(items), "usable": len(usable), "clips": sum(x["kind"] == "clip" for x in items),
+            "usable_clips": sum(x["kind"] == "clip" for x in usable),
+            "extra": sum(x["id"].startswith("x") for x in items), "followups": rounds, "check": check,
             "open_problems": problems}

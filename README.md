@@ -22,7 +22,7 @@ area ──► 1a SCOUT ──► stories.json (3 picks + reserves)
               ├─► story 2 ─┼─ in parallel, each:
               └─► story 3 ─┘
                    1b RESEARCH  agent: search -> fetch -> replace failed sources -> dossier.json
-                   2  MEDIA     agent: news-media-agent (photos + official clips) + supervisor follow-ups
+                   2  MEDIA     agent: news-media-agent + `nr` footage tools (news/organiser video, X, wire photos), supervisor, checker
                    3  SCRIPT    agent: plan (angle, stake, 3 scored hooks) -> script.json, checked against
                                 the dossier; editor agent fact-checks every claim and scores it (2 rounds)
                    4a VOICE     Sarvam Bulbul per segment (+ Vosk word timing) or edge-tts, -14 LUFS
@@ -40,7 +40,7 @@ it and takes the next reserve story, so a run still ends with the number of reel
 |---|---|---|---|---|
 | scout | yes | `nr search`, `nr check-stories` | `_scout/stories.json` (run folder) | seed URLs must come from a real search, 2+ outlets per story |
 | research | yes | `nr search/fetch/sources/read/check-dossier` | `dossier.json`, `research/` | 3+ full articles from 3+ outlets; numbers must appear in cited articles; fact status recomputed (2+ outlets = confirmed) |
-| media | yes | `nm ...` (news-media-agent tools) | `media/`, `media_index.json` | supervisor: 4+ kept photos/clips and `finish` called, else up to 2 follow-ups naming the uncovered shots (asks for official clips when material is thin) |
+| media | yes | `nm ...` (news-media-agent tools), `nr yt-search/yt-channels/video-info/storyboard/clip/page-media/add-photo`; checker: `nr media-sheets/media-label` | `media/`, `media/extra/`, `media/check.json`, `media_index.json` | supervisor: 6+ distinct usable photos/clips incl. 1 clip (`media.min_items/min_clips`), a shot of each of the first two people, `finish` called; else up to 2 follow-ups (stops early when a round fixes nothing). Then the `media-checker` agent labels every item (relevance, category, problems); wrong/other-event/stale/studio/AI-made items and duplicate pool feeds are blocked (ids stay), plus one more follow-up if that left gaps |
 | script | yes, plus the editor | `nr dossier/media/check-script` | `script.json`, `edit.json` | `nr dossier` adds a `brief`: theme (the run's area wins when the scout's label belongs to another voice group), scout angle, freshness, sensitivity, the ending to use (rotates per theme: question, prediction, next date, twist; sensitive stories always end on the next step) and recent hooks and endings. Gates: a `plan` (angle, viewer stake, 3 scored hooks), 48-70 words, no time words ("just", "hours later") without a fact or fresh sources, no loaded adjectives (`script.banned_words`), no initials outside `script.allowed_initials` or the pronunciations, no "3-1" or "252/8" in the narration, no headline-style hook ("X just ..."), no hook or ending that starts like a recent reel, no "Should ...?" or "YOUR TAKE?", plus the number, attribution and media rules. Then the narration is synthesized and measured (19-24 s). Then the `reel-editor` agent marks every claim SUPPORTED, OVERCLAIM, UNSUPPORTED or UNATTRIBUTED and scores 8 rubric items; anything below 4 goes back to the writer with line edits (`script.editor_rounds`) |
 | voice | no | | `audio/voiceover.wav`, `audio/words.json` | |
 | video | yes (`reel-director`) | `nr narration/media/dossier/check-video` | `video.json` | the narration is fixed; the director picks what is on screen: every later shot cuts on a spoken `anchor` word, a long segment uses 2+ media, the hook opens on a clip or photo, the headline must add to the voice (number, date, who-is-who) and fails if it repeats the narration, on-screen numbers must match dossier facts. Animated text cards (list, timeline, price, explain) only when the story has `"cards": true` (`python -m newsreels cards <story>`; default `video.cards: false`). If the director fails after `video.max_attempts`, the reel uses the script's own plan (`video.rejected.json` keeps the attempt) |
@@ -117,6 +117,30 @@ Also needed: Copilot CLI signed in (`copilot`), FFmpeg on PATH, and
 - **news-media-agent** is driven unchanged through its `tools.py` (as the `nm` command) by a Copilot
   CLI agent that follows its `news-media` skill, with a brief built from the dossier instead of a single
   URL. Each story gets its own `NEWSMEDIA_OUT` and browser profile, so stories run in parallel.
+
+## Media sources (Phase 2)
+
+Video and photos may come from the subject's own pages/channels (`nm`) and, through this repo's `nr`
+footage tools (`newsreels/footage.py`), from organiser/league and country-brand channels, news agencies
+and channels, rights-holder sports highlights (key moments only), exec/journalist X posts, creators and
+news-site/wire photos. The allow-list per beat (story theme -> beat) and the block-list (Prasar Bharati,
+PIB, re-uploaders, AI-avatar channels, business-TV studio packages, Hindi packages) are in
+`config/settings.yaml` `sources`; download limits and YouTube throttling in `footage`.
+
+- `nr yt-search` (by upload date or inside a channel; each result dated against the dossier's `event_date`,
+  STALE uploads flagged, blocked channels dropped), `nr yt-channels`, `nr video-info`,
+  `nr storyboard` (a contact sheet from YouTube's storyboards, no download), `nr clip` (only the needed
+  seconds, <=1080p), `nr page-media` (YouTube/X/mp4 embeds and credited photos on a page), `nr add-photo`.
+- YouTube: one player request at a time per machine (lock + pause in `~/.newsreels`); on its bot check or
+  HTTP 429: back off, retry with the `tv_embedded` client, then with visitor cookies from a dedicated Edge
+  profile (`footage.cookies: edge`). Deno (`~/.deno/bin`) is passed to yt-dlp as its JS runtime.
+- Extras live in `media/extra/` (`extra.json`, ids `x01` ...) and are merged into `media_index.json` after
+  news-media-agent's items. Every item carries `origin` (official|wire|news|creator|social|fan|web),
+  `rights`, `credit`, `published`/`days_after_event`, `generic`, the checker's `check`
+  (`relevance`: exact|related|generic|wrong, `category`: person|action|crowd|place|building|logo|product|
+  screen|chart|document|other, `problems`, `text_matches`) and `blocked`/`blocked_why`/`duplicate_of`.
+- No credits on screen: credits go to credits.txt and QC's `rights_to_review`; other outlets' logos in
+  footage are acceptable and are never blurred or removed.
 
 ## Search engines
 

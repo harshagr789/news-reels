@@ -11,6 +11,20 @@
   nr check-script                      (scriptwriter) validate script.json
   nr narration                         (director) the voiced script with word timings
   nr check-video                       (director) validate video.json
+
+Media agent (footage beyond the subject's own channel; files go to media/extra/, ids x01 ...):
+  nr yt-search "<query>" [--channel @handle] [--sort date|relevance] [--n 12] [--details 3]
+  nr yt-channels "<name>"              every channel with that name (organiser, league, country brand)
+  nr video-info <url>                  upload time, length, resolution, vertical?, chapters (YouTube, X, sites)
+  nr storyboard <url> [--from 0] [--to 240] [--n 20] [--exact]   contact sheet without downloading the video
+  nr clip <url> --start 95 --len 10 --shot "..." --why "..." [--origin ...] [--official] [--generic] [--credit ...]
+  nr page-media <url>                  videos (YouTube, X, mp4) and photos with credits on a page
+  nr add-photo <image url> --page <url> --shot "..." --why "..." [--credit PTI] [--origin ...] [--generic]
+  nr extra | nr extra-drop <id> --why "..."
+Media checker:
+  nr media-sheets [--unchecked]        one contact sheet per item + the story's essentials
+  nr media-label <id> --relevance exact|related|generic|wrong --category <c> [--problems a,b] [--text yes|no|none]
+                 --note "..."
 """
 from __future__ import annotations
 
@@ -93,15 +107,109 @@ def cmd_media(a):
     out = []
     for m in items:
         if m.get("blocked"):
-            continue  # watermarked stock previews are never offered
+            continue  # watermarked stock, wrong/stale footage and duplicates are never offered
         row = {k: m.get(k) for k in ("id", "kind", "shot", "why", "credit", "rights", "duration") if m.get(k) is not None}
         row["faces"] = len(m.get("faces") or [])
         if m.get("graphic"):
             row["graphic"] = True  # screenshot / chart / web page: never the hook's first shot
+        chk = m.get("check") or {}
+        if chk:
+            row["shows"] = f"{chk.get('relevance')} {chk.get('category')}"  # e.g. "exact action", "generic place"
+        if m.get("generic") or chk.get("relevance") == "generic":
+            row["generic"] = True  # on-topic b-roll, not the event: never say or imply it shows the event
         out.append(row)
     emit({"media": out,
           "note": "use these ids in script.json 'media' (a list of 1-3 per segment, in order); 'card' = text "
-                  "card. Items with graphic=true are screenshots/charts: not for the hook."})
+                  "card. Items with graphic=true are screenshots/charts: not for the hook. `shows` = how well it "
+                  "matches the story (exact = the event itself) and what it is; prefer exact items for the hook "
+                  "and generic=true items only as background for context lines."})
+
+
+# ------------------------------------------------------------------ media agent: footage tools
+def _story():
+    return story_from_env_or_cwd()
+
+
+def cmd_yt_search(a):
+    from . import footage
+    emit(footage.youtube_search(_story(), a.query, a.channel, a.sort, a.n, a.details))
+
+
+def cmd_yt_channels(a):
+    from . import footage
+    emit({"channels": footage.find_channels(a.name),
+          "note": "use a channel with `nr yt-search \"<query>\" --channel <handle>`; 'unlisted' channels only when "
+                  "they are the organiser/brand/person's own"})
+
+
+def cmd_video_info(a):
+    from . import footage
+    st = _story()
+    emit(footage.with_event_age(st, footage.video_info(st, a.url)))
+
+
+def cmd_storyboard(a):
+    from . import footage
+    res = footage.storyboard(_story(), a.url, a.start, a.end, a.n, exact=a.exact)
+    res["next"] = ("Look at the sheet. Check the scorebug/captions/names match THIS event, then `nr clip <url> "
+                   "--start <s> --len 6-12` on the seconds that show the subject (or skip the video).")
+    emit(res)
+
+
+def cmd_clip(a):
+    from . import footage
+    it = footage.cut_clip(_story(), a.url, a.start, a.len, a.shot, a.why, origin=a.origin, official=a.official,
+                          credit=a.credit, generic=a.generic)
+    emit({"added": it["id"], "path": it["path"], "duration": it["duration"],
+          "size": f"{it['width']}x{it['height']}", "credit": it["credit"], "origin": it["origin"],
+          "days_after_event": it.get("days_after_event")})
+
+
+def cmd_page_media(a):
+    from . import footage
+    res = footage.page_media(_story(), a.url)
+    res["next"] = ("videos: `nr video-info`/`nr storyboard` then `nr clip`; photos: `nr add-photo <url> --page "
+                   f"{a.url} --shot ... --why ...` (never a photo whose caption says FILE/REPRESENTATIVE for the event)")
+    emit(res)
+
+
+def cmd_add_photo(a):
+    from . import footage
+    st = _story()
+    it = footage.add_photo(st, a.url, a.shot, a.why, page=a.page or "", credit=a.credit, origin=a.origin,
+                           official=a.official, generic=a.generic)
+    emit({"added": it["id"], "file_to_look_at": str(st.p(it["path"])), "size": f"{it['width']}x{it['height']}",
+          "credit": it["credit"], "origin": it["origin"],
+          "note": "look at it; if it is wrong, watermarked or a collage: `nr extra-drop <id> --why ...`"})
+
+
+def cmd_extra(a):
+    from . import footage
+    emit({"extra": [{k: x.get(k) for k in ("id", "kind", "shot", "credit", "origin", "duration", "published",
+                                           "days_after_event", "removed")}
+                    for x in footage.load_extra(_story()).get("items", [])]})
+
+
+def cmd_extra_drop(a):
+    from . import footage
+    emit(footage.drop_extra(_story(), a.id, a.why))
+
+
+# ------------------------------------------------------------------ media checker
+def cmd_media_sheets(a):
+    from . import media_check
+    emit(media_check.sheets(_story(), only_unchecked=a.unchecked))
+
+
+def cmd_media_label(a):
+    from . import media_check
+    st = _story()
+    it = next((m for m in media_index(st) if m["id"] == a.id), None)
+    if not it:
+        raise SystemExit(f"unknown media id {a.id}")
+    probs = [p.strip() for p in (a.problems or "").split(",") if p.strip()]
+    lab = media_check.set_label(st, it, a.relevance, a.category, probs, a.text, a.note or "")
+    emit({"id": a.id, "label": lab, "blocked": bool(media_check.verdict(lab)), "why": media_check.verdict(lab)})
 
 
 def cmd_check_script(a):
@@ -153,6 +261,66 @@ def main(argv=None):
     sp.add_parser("check-script").set_defaults(fn=cmd_check_script)
     sp.add_parser("narration").set_defaults(fn=cmd_narration)
     sp.add_parser("check-video").set_defaults(fn=cmd_check_video)
+    p = sp.add_parser("yt-search")
+    p.add_argument("query")
+    p.add_argument("--channel")
+    p.add_argument("--sort", choices=["date", "relevance"], default="date")
+    p.add_argument("--n", type=int, default=12)
+    p.add_argument("--details", type=int, default=3, help="look up resolution/exact upload time of the top N")
+    p.set_defaults(fn=cmd_yt_search)
+    p = sp.add_parser("yt-channels")
+    p.add_argument("name")
+    p.set_defaults(fn=cmd_yt_channels)
+    p = sp.add_parser("video-info")
+    p.add_argument("url")
+    p.set_defaults(fn=cmd_video_info)
+    p = sp.add_parser("storyboard")
+    p.add_argument("url")
+    p.add_argument("--from", dest="start", type=float, default=0)
+    p.add_argument("--to", dest="end", type=float)
+    p.add_argument("--n", type=int, default=20)
+    p.add_argument("--exact", action="store_true", help="real frames of a short window (downloads it at 360p)")
+    p.set_defaults(fn=cmd_storyboard)
+    p = sp.add_parser("clip")
+    p.add_argument("url")
+    p.add_argument("--start", type=float, required=True)
+    p.add_argument("--len", type=float, default=10)
+    p.add_argument("--shot", required=True)
+    p.add_argument("--why", required=True)
+    p.add_argument("--origin", choices=["official", "wire", "news", "social", "creator", "fan", "web"])
+    p.add_argument("--official", action="store_true", help="the subject's or organiser's own channel/page")
+    p.add_argument("--generic", action="store_true", help="on-topic b-roll, not the event itself")
+    p.add_argument("--credit")
+    p.set_defaults(fn=cmd_clip)
+    p = sp.add_parser("page-media")
+    p.add_argument("url")
+    p.set_defaults(fn=cmd_page_media)
+    p = sp.add_parser("add-photo")
+    p.add_argument("url")
+    p.add_argument("--page")
+    p.add_argument("--shot", required=True)
+    p.add_argument("--why", required=True)
+    p.add_argument("--credit")
+    p.add_argument("--origin", choices=["official", "wire", "news", "social", "creator", "fan", "web"])
+    p.add_argument("--official", action="store_true")
+    p.add_argument("--generic", action="store_true")
+    p.set_defaults(fn=cmd_add_photo)
+    sp.add_parser("extra").set_defaults(fn=cmd_extra)
+    p = sp.add_parser("extra-drop")
+    p.add_argument("id")
+    p.add_argument("--why", required=True)
+    p.set_defaults(fn=cmd_extra_drop)
+    p = sp.add_parser("media-sheets")
+    p.add_argument("--unchecked", action="store_true")
+    p.set_defaults(fn=cmd_media_sheets)
+    p = sp.add_parser("media-label")
+    p.add_argument("id")
+    p.add_argument("--relevance", required=True)
+    p.add_argument("--category", required=True)
+    p.add_argument("--problems", default="")
+    p.add_argument("--text", default="none")
+    p.add_argument("--note", default="")
+    p.set_defaults(fn=cmd_media_label)
     a = ap.parse_args(argv)
     try:
         a.fn(a)

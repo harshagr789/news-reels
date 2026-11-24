@@ -17,7 +17,7 @@ scout:
 agents:
   cli: copilot      # GitHub Copilot CLI, run non-interactively (copilot -p)
   model: null       # null = Copilot CLI default
-  timeout_min: {scout: 15, research: 25, media: 45, script: 10, editor: 6, video: 8, review: 6}
+  timeout_min: {scout: 15, research: 25, media: 45, media_check: 10, script: 10, editor: 6, video: 8, review: 6}
 
 concurrency:        # how many stories may be in each stage at once
   research: 3
@@ -39,11 +39,127 @@ research:
   max_attempts: 2     # researcher runs per story before falling back to a reserve story
 
 media:
-  min_items: 4        # usable photos + clips before the supervisor stops asking for more
+  min_items: 6        # distinct usable photos + clips (blocked items and duplicates don't count)
+  min_clips: 1        # usable video clips; the supervisor asks for event footage (markets: generic b-roll)
+  generic_beats: [markets]   # beats with no event footage: b-roll is labelled generic, no "exact" shot needed
   max_followups: 2
+  max_static_share: 0.5   # once labelled: buildings + logos may be at most this share of usable items
+  check: true         # a checker agent labels every item (relevance, category, problems); wrong ones are blocked
   blocked_domains:    # free previews from these stock sites carry watermarks: never used in a reel
     [vecteezy.com, istockphoto.com, gettyimages.com, gettyimages.in, shutterstock.com, alamy.com,
      dreamstime.com, 123rf.com, depositphotos.com, stock.adobe.com, freepik.com, bigstockphoto.com]
+
+footage:              # the media agent's `nr` footage tools (newsreels/footage.py): YouTube, X, news sites
+  max_height: 1080    # clips are downloaded at up to this resolution (short side)
+  max_clip_s: 15
+  min_photo_px: 600   # short side of a photo added with `nr add-photo`
+  min_interval_s: 8   # pause between YouTube player requests (info, storyboard, download) from this machine
+  search_interval_s: 3
+  backoff_s: [30, 90] # after a bot check / HTTP 429: wait, retry with the tv_embedded client, then with cookies
+  preview_max_s: 180  # low-resolution preview window when a video has no storyboard (X, news sites)
+  deno: null          # JS runtime for yt-dlp; null = deno on PATH or ~/.deno/bin/deno.exe
+  cookies: edge       # null | path to a Netscape cookie file | edge (visitor cookies from a dedicated headless
+                      # Edge profile in ~/.newsreels, only after a bot check; never the user's browser profile)
+  stale_days_before: 1   # uploads older than event date minus this are flagged STALE (file footage/other event)
+  strip_image_params:    # CDN parameters that burn a label/credit into photos
+    91mobiles.com: [tr]
+
+# Where the media agent may take news photos/video from, by beat (story theme -> beat). Listed channels get
+# their origin/rights automatically; unlisted channels are allowed only as the original source (organiser,
+# brand, the person, the creator who filmed it). Credits go only to credits.txt and QC's rights review, never
+# on screen. Other outlets' logos in footage are acceptable and are never blurred or removed.
+# origin: official (subject/organiser) | wire | news | creator | social | fan   (rights follow from it)
+sources:
+  beats: {politics: india, sports: sports, tech: tech, ai: tech, finance: markets, business: markets}
+  channels:
+    india:
+      - {name: ANI News, handle: "@ANINewsIndia", origin: wire, note: "first pick: horizontal event video within hours"}
+      - {name: PTI News, handle: "@PTI_News", origin: wire, aka: [PTI]}
+      - {name: IANS, origin: wire}
+      - {name: Hindustan Times, origin: news}
+      - {name: DNA India News, handle: "@DNAIndiaNews", origin: news}
+      - {name: The Indian Express, handle: "@indianexpress", origin: news}
+      - {name: Narendra Modi, handle: "@NarendraModi", origin: official, note: "PM's own channel"}
+    sports:
+      - {name: Hockey India League, origin: official, note: "organiser feed, no broadcaster logo"}
+      - {name: Hockey India, origin: official}
+      - {name: FIH Hockey, origin: official}
+      - {name: Tennis TV, handle: "@TennisTV", origin: official, note: "ATP's own channel"}
+      - {name: FORMULA 1, handle: "@Formula1", origin: official}
+      - {name: TheBlackSticks, aka: [Black Sticks], origin: official}
+      - {name: BCCI, origin: official}
+      - {name: ICC, origin: official}
+      - {name: Sony Sports Network, origin: news, note: "rights holder: key moments only"}
+      - {name: Sony LIV, origin: news, note: "rights holder: key moments only; English uploads"}
+      - {name: Star Sports, origin: news, note: "rights holder: key moments only"}
+      - {name: JioHotstar, origin: news, note: "rights holder: key moments only"}
+      - {name: TSN, origin: news}
+      - {name: Tennis Channel, origin: news}
+      - {name: ITV News, origin: news}
+      - {name: Sky Sports News, origin: news}
+    tech:
+      - {name: Trakin Tech, origin: creator, note: "India phone launches, 4K at the embargo; product-only seconds"}
+      - {name: Gyan Therapy, origin: creator}
+      - {name: Technical Guruji, origin: creator}
+      - {name: Tamil Tech, origin: creator}
+      - {name: Beebom, origin: creator}
+      - {name: 91mobiles, origin: creator}
+      - {name: Marques Brownlee, handle: "@mkbhd", origin: creator}
+      - {name: CNBC, origin: news, note: "cnbc.com video pages download when YouTube is blocked"}
+      - {name: CBS News, origin: news, note: "cbsnews.com video pages download too"}
+    markets:
+      - {name: Reuters, handle: "@Reuters", origin: wire, note: "generic b-roll: dealing rooms, exchanges, shops"}
+      - {name: ANI News, handle: "@ANINewsIndia", origin: wire}
+      - {name: PTI News, handle: "@PTI_News", origin: wire}
+    world:
+      - {name: Reuters, handle: "@Reuters", origin: wire}
+      - {name: Associated Press, handle: "@AssociatedPress", origin: wire, aka: [AP]}
+      - {name: AFP News Agency, handle: "@AFP", origin: wire}
+      - {name: Sky News, handle: "@SkyNews", origin: news}
+      - {name: ITV News, handle: "@itvnews", origin: news}
+      - {name: BBC News, handle: "@BBCNews", origin: news}
+      - {name: CBS News, handle: "@CBSNews", origin: news}
+      - {name: NBC News, handle: "@NBCNews", origin: news}
+      - {name: CNBC, handle: "@CNBC", origin: news}
+  blocked_summary: >-
+    Prasar Bharati (DD News, DD India, Sansad TV), re-uploader / "highlights today" / reaction channels,
+    AI-avatar news channels, business-TV studio packages (CNBC-TV18, ET Now, Zee Business, NDTV Profit,
+    Bloomberg TV), Hindi regional packages with heavy tickers (Zee News, Aaj Tak, ABP, News18 India, TV9),
+    templated news Shorts when the horizontal original exists, AI-made or "LEAKED" renders
+  blocked_channels:
+    - {name: DD News, why: "Prasar Bharati: personal/educational use only"}
+    - {name: DD India, why: "Prasar Bharati: personal/educational use only"}
+    - {name: Sansad TV, why: "Prasar Bharati: personal/educational use only"}
+    - {name: Prasar Bharati, why: "personal/educational use only"}
+    - {name: PIB India, handle: "@PIBIndia", why: "PIB requires a prominent on-screen credit"}
+    - {name: CNBC-TV18, why: "business-TV studio package"}
+    - {name: CNBC Awaaz, why: "business-TV studio package"}
+    - {name: ET Now, why: "business-TV studio package"}
+    - {name: Zee Business, why: "business-TV studio package"}
+    - {name: NDTV Profit, why: "business-TV studio package"}
+    - {name: Bloomberg Television, why: "business-TV studio package"}
+    - {name: Zee News, why: "Hindi package: heavy tickers"}
+    - {name: Aaj Tak, why: "Hindi package: heavy tickers"}
+    - {name: ABP NEWS, why: "Hindi package: heavy tickers"}
+    - {name: News18 India, why: "Hindi package: heavy tickers"}
+    - {name: TV9 Bharatvarsh, why: "Hindi package: heavy tickers"}
+    - {name: Republic Bharat, why: "Hindi package: heavy tickers"}
+    - {name: India TV, why: "Hindi package: heavy tickers"}
+    - {name: Navbharat Times, why: "Hindi package: heavy tickers"}
+    - {name: Dainik Jagran, why: "Hindi package: heavy tickers"}
+    - {name: Oneindia Hindi, why: "Hindi package: heavy tickers"}
+    - {name: Cric Bharat, why: "re-uploader: mislabelled matches"}
+    - {name: India Ki Nazar, why: "re-uploader / slideshows"}
+    - {name: dablu news, why: "re-uploader"}
+    - {name: CricketStatsMelodyBeats, why: "re-uploader"}
+    - {name: Forever Desk, why: "AI-avatar news channel"}
+    - {name: AI Tool Lab, why: "AI-avatar news channel"}
+  blocked_patterns:   # regexes on channel name/handle
+    - "highlights? ?today"
+    - "\\breaction"
+    - "\\bnews18 (mp|up|bihar|rajasthan|punjab)"
+    - "\\bfuturetech\\b"
+    - "^dd "
 
 script:
   min_words: 55       # 22-32 s of narration at a natural pace (~140-160 words per minute)
