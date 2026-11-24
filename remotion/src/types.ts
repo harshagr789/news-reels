@@ -94,4 +94,6 @@ export type Timeline = {
   sfx: Sfx[];
   sourcesLine: string;
   warnings?: string[];
+  /** The shot the cover still shows (newsreels/gates.py cover_pick): its index, and seconds into it for clips. */
+  cover?: {shot: number; at: number} | null;
 };

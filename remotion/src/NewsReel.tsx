@@ -220,7 +220,7 @@ const trackAt = (track: [number, number, number][], t: number): [number, number]
   return [z[1], z[2]];
 };
 
-const FramedShot: React.FC<{shot: Shot; zoom: number; p: number; opacity: number}> = ({shot, zoom, p, opacity}) => {
+export const FramedShot: React.FC<{shot: Shot; zoom: number; p: number; opacity: number}> = ({shot, zoom, p, opacity}) => {
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
   const px = shot.px as [number, number];

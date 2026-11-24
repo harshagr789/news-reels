@@ -19,7 +19,7 @@ CARD_TYPES = ("list", "timeline", "price", "explain")
 SKILL = "reel-director"
 HEDGE = re.compile(r"\b(unconfirmed|not (?:a )?forecasts?|not confirmed|current models?|reference models?|"
                    r"for illustration|file (?:photo|image))\b", re.I)
-POLISH = ("one item for", "plain text card")  # warnings worth one more director round
+POLISH = ("one item for", "plain text card", "highlights package", "opens on")  # warnings worth one more round
 
 
 def cards_enabled(story: Story) -> bool:
@@ -95,7 +95,7 @@ def check_video(story: Story, info: dict, cards: bool | None = None) -> tuple[li
     errs, warns = [], []
     prev_last = None
     n_cards = 0
-    screen: dict[str, float] = {}
+    plan: list[dict] = []
     dur = float((read_json(story.p("audio", "words.json"), {}) or {}).get("duration") or 0)
     for i, (g, vg) in enumerate(zip(segs, v["segments"]), 1):
         tag = f"segment {i} ({g.get('role')})"
@@ -154,9 +154,6 @@ def check_video(story: Story, info: dict, cards: bool | None = None) -> tuple[li
             elif k and spoken_in(words_i, sh["anchor"]) is None:
                 errs.append(f"{tag} shot {k + 1}: anchor {sh['anchor']!r} is not spoken in this segment")
         ids = [sh.get("media") for sh in shots if isinstance(sh, dict)]
-        if "card" in ids and len(usable) >= 4:
-            warns.append(f"{tag}: shows the plain text card while photos/clips exist; use the closest related "
-                         "item (same product family, the company, the person, the place)")
         times = [spoken_in(words_i, sh.get("anchor")) for sh in shots[1:] if isinstance(sh, dict)]
         if None not in times and times != sorted(times):
             warns.append(f"{tag}: shots are not in spoken order")
@@ -174,8 +171,10 @@ def check_video(story: Story, info: dict, cards: bool | None = None) -> tuple[li
         s1 = next((w[0]["start"] for w in sw[i:] if w), dur)
         cuts = [s0] + [spoken_in(words_i, sh.get("anchor")) or s0 for sh in shots[1:] if isinstance(sh, dict)]
         for k, m in enumerate(ids):
-            if m != "card":
-                screen[m] = screen.get(m, 0.0) + max(0.0, (cuts[k + 1] if k + 1 < len(cuts) else s1) - cuts[k])
+            a = 0.0 if i == 1 and k == 0 else cuts[k]
+            b = cuts[k + 1] if k + 1 < len(cuts) else s1
+            plan.append({"seg": i - 1, "media": m if m in info or m == "card" else "card", "start": a,
+                         "end": max(a, b)})
 
         cs = vg.get("cards") or []
         if cs and not cards:
@@ -209,11 +208,20 @@ def check_video(story: Story, info: dict, cards: bool | None = None) -> tuple[li
                     errs.append(f"{ct}: item anchor {it['anchor']!r} is not spoken in this segment")
     if cards and not n_cards:
         warns.append("cards are ON but no segment has a card")
-    for m, secs in sorted(screen.items(), key=lambda x: -x[1]):
-        if len(usable) >= 5 and dur and secs > 0.4 * dur:
-            errs.append(f"{m} is on screen for {secs:.0f}s of {dur:.0f}s; mix in other items (footage of the same "
-                        "company, place or product family fits too)")
-    return errs, warns, v
+    from . import gates
+    if v["segments"] and isinstance(v["segments"][0], dict) and (p := gates.hook_text_problem(
+            str(v["segments"][0].get("onscreen", "")))):
+        errs.append(f"segment 1 (hook): {p}")
+    g_errs, g_warns = gates.split(gates.evaluate(plan, info, segs, read_json(story.p("dossier.json"), {}) or {},
+                                                 **plan_context(story), dur=dur or None))
+    return errs + g_errs, warns + g_warns, v
+
+
+def plan_context(story: Story) -> dict:
+    """Event date and markets flag for the gates (stale footage, generic b-roll)."""
+    from .footage import beat_of, event_date
+    s = load_settings()
+    return {"event": event_date(story), "markets": beat_of(story) in (s.get("media.generic_beats") or ["markets"])}
 
 
 def apply_video(script: dict, video: dict | None, cards: bool) -> dict:

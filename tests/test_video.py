@@ -3,7 +3,7 @@ from newsreels.state import Story
 from newsreels.util import write_json
 
 
-def _story(tmp_path, cards=None):
+def _story(tmp_path, cards=None, step=0.5):
     d = tmp_path / "run" / "stories" / "01_x"
     spec = {"title": "Apple launches", "theme": "tech"}
     if cards is not None:
@@ -17,7 +17,7 @@ def _story(tmp_path, cards=None):
     for si, text in enumerate(segs):
         for w in text.split():
             words.append({"text": w, "seg": si, "start": round(t, 2), "end": round(t + 0.3, 2)})
-            t += 0.5
+            t += step
     write_json(d / "audio" / "words.json", {"duration": t, "words": words})
     write_json(d / "script.json", {"segments": [
         {"role": "hook", "text": segs[0], "onscreen": "APPLE LAUNCH", "facts": ["F1"], "media": ["m1"]},
@@ -103,7 +103,7 @@ def test_disclaimer_headlines_and_text_card_shots(tmp_path):
 
 
 def test_one_item_filling_the_reel_and_thin_cards(tmp_path):
-    st = _story(tmp_path, cards=True)
+    st = _story(tmp_path, cards=True, step=2.0)  # a reel-length (36 s) narration
     info = {**INFO, "m6": {"kind": "clip"}}
     write_json(st.p("video.json"), {"segments": [
         {"onscreen": "Reported: Mar 2027", "shots": [{"media": "m1"}, {"media": "m2", "anchor": "iPhone"}],

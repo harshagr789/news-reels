@@ -591,5 +591,8 @@ def build_timeline(story: Story) -> dict:
                         else ""),
         "warnings": warnings,
     }
+    from .gates import cover_pick
+    from .video import plan_context
+    tl["cover"] = cover_pick(tl, media, plan_context(story)["markets"])
     write_json(story.p("timeline.json"), tl)
     return tl

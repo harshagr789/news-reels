@@ -105,6 +105,32 @@ def analyze_image(path: Path, text_hint: str = "", img=None) -> dict:
             "aspect": round(w / h, 3), "px": [int(w), int(h)], "focus0": _legacy_focus(gray), "v": VERSION}
 
 
+def measure_luma(path: Path, kind: str) -> float | None:
+    """Mean brightness (0-255) of a photo, or the median over 5 frames of a clip: below ~50 a shot reads as a
+    dark screen on a phone (gates.dark_luma)."""
+    import cv2
+    if kind == "image":
+        img = _load(path)
+        if img is None:
+            return None
+        small = img[:: max(1, img.shape[0] // 240), :: max(1, img.shape[1] // 240)]
+        return round(float(np.percentile(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), 90)), 1)
+    cap = cv2.VideoCapture(str(path))
+    try:
+        n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        vals = []
+        for k in range(5):
+            if n > 0:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, int(n * (k + 0.5) / 5))
+            ok, fr = cap.read()
+            if ok and fr is not None:
+                small = fr[:: max(1, fr.shape[0] // 240), :: max(1, fr.shape[1] // 240)]
+                vals.append(float(np.percentile(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), 90)))
+        return round(float(np.median(vals)), 1) if vals else None
+    finally:
+        cap.release()
+
+
 def analyze_clip(path: Path, text_hint: str = "") -> dict:
     """A moving, subject-aware crop track, letterbox/ticker box and per-shot layouts (newsreels.reframe) plus
     the middle frame's faces and the graphic flag (screen recordings of web pages count as graphics)."""

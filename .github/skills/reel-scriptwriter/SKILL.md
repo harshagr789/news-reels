@@ -222,14 +222,22 @@ short sentences.
 about every 2-3 seconds, so give longer segments 2-3 items that show what the words say.
 
 - The hook's FIRST item must be a clip or a real photo with action or people: never a `graphic`
-  (screenshot, chart, web page). Prefer an `exact` item (the event itself) for the hook.
+  (screenshot, chart, web page). Prefer an `exact` item (the event itself) for the hook. `nr check-script`
+  refuses a hook that opens on a logo, a building, a dark frame or `generic` b-roll while a stronger item
+  exists.
+- When a line names a person and an item shows them (their name is in its `shot`), put that item in the
+  segment's `media`.
+- When `nr media` has a clip rated `exact` or `related`, use at least one clip.
 - Never show one organisation's product while the narration talks about another (no ISRO rocket for a
   SpaceX line): use a neutral item or `"card"` instead.
 - `generic` items (dealing room, jewellery shop, a building) are background for context lines; never
-  write a line that presents them as the event ("traders reacted today" over stock b-roll).
+  write a line that presents them as the event ("traders reacted today" over stock b-roll), and never put
+  them under the hook when an item of the event exists.
 - Use clips for action, portraits when a person is named, and places for "where". Spread the items:
-  don't reuse the same item in neighbouring segments, and use as many different items as fit. Use `"card"`
-  only when nothing fits.
+  don't reuse the same item in neighbouring segments, and use as many different items as fit (aim for 5+
+  different ones). Use `"card"` only when nothing fits: a card in the hook or a beat fails the check
+  while photos or clips exist.
+- The hook's `onscreen` becomes the cover headline: the news in 2-5 words, never only a date.
 - Footage may come from news agencies, channels or X posts; never mention the source of a picture in the
   narration or on screen (credits are handled elsewhere).
 
