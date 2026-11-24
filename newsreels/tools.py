@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -243,8 +244,16 @@ def cmd_check_video(a):
     sys.exit(0 if not errs else 1)
 
 
+def _clean_arg(a: str) -> str:
+    """Drop terminal hyperlink (OSC 8) remnants that an agent may copy along with a URL:
+    `8;id=md-x;https://...` or ESC]8;;...ESC\\ -> the plain text."""
+    a = re.sub(r"\x1b\]8;[^;]*;[^\x1b\x07]*(?:\x1b\\|\x07)", "", a)
+    return re.sub(r"^8;(?:id=[^;]*)?;(?=https?://)", "", a)
+
+
 def main(argv=None):
     utf8_console()
+    argv = [_clean_arg(a) for a in (sys.argv[1:] if argv is None else argv)]
     ap = argparse.ArgumentParser(prog="nr", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = ap.add_subparsers(dest="cmd", required=True)
     p = sp.add_parser("search")

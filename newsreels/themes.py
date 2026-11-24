@@ -33,6 +33,14 @@ def classify(text: str) -> str:
     return best if scores[best] > 0 else "other"
 
 
+def area_theme(area: str) -> str:
+    """The theme an area is about, or "other" when it spans several theme groups ("politics, markets, sports,
+    tech and AI"): a mixed run keeps each story's own theme."""
+    t = " " + re.sub(r"[^a-z0-9 ]+", " ", (area or "").lower()) + " "
+    groups = {GROUPS[k] for k, ws in KEYWORDS.items() if any(re.search(rf" {re.escape(w)} ", t) for w in ws)}
+    return classify(area) if len(groups) == 1 else "other"
+
+
 GROUPS = {"ai": "tech", "finance": "tech", "tech": "tech", "sports": "sports", "politics": "politics"}
 
 
@@ -42,7 +50,7 @@ def story_theme(spec: dict) -> str:
         th = classify(" ".join([spec.get("title", ""), spec.get("angle", ""), spec.get("query", ""),
                                 " ".join(spec.get("keywords", []) or []), spec.get("area", "")]))
     # a reel made for the "AI/Tech" page keeps the tech voice and look even if the scout tagged it politics
-    area = classify(spec.get("area", "")) if spec.get("area") else "other"
+    area = area_theme(spec.get("area", "")) if spec.get("area") else "other"
     if area != "other" and GROUPS.get(th) != GROUPS.get(area):
         return area
     return th

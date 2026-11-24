@@ -409,3 +409,11 @@ def test_prasar_bharati_and_pib_are_blocked_by_domain(tmp_path):
                   source_url="https://sansadtv.nic.in/photo"))
     idx = {m["id"]: m for m in media.media_index(st)}
     assert idx["x01"]["blocked"] and "Prasar Bharati" in idx["x01"]["blocked_why"]
+
+
+def test_nr_drops_terminal_hyperlink_remnants_from_urls():
+    from newsreels.tools import _clean_arg
+    u = "https://sportstar.thehindu.com/cricket/a.ece"
+    assert _clean_arg(f"8;id=md-3lgjik;{u}") == u
+    assert _clean_arg(f"\x1b]8;id=x;{u}\x1b\\{u}\x1b]8;;\x1b\\") == u
+    assert _clean_arg("India A UAE 2026") == "India A UAE 2026"

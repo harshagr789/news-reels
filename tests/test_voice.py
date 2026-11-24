@@ -114,6 +114,10 @@ def test_pronunciation_flags_ignore_near_misses_numbers_and_known_names(monkeypa
     from newsreels.themes import story_theme
     assert story_theme({"theme": "politics", "area": "AI/Tech", "title": "US chip rules"}) == "ai"
     assert story_theme({"theme": "tech", "area": "AI/Tech"}) == "tech"
+    mixed = "Top news for Indian audiences: politics, markets, sports, tech and AI"
+    assert story_theme({"theme": "sports", "area": mixed}) == "sports"      # a mixed run keeps each story's theme
+    assert story_theme({"theme": "politics", "area": mixed}) == "politics"
+    assert story_theme({"theme": "politics", "area": "Sports: Indian cricket first"}) == "sports"
 
 
 def test_theme_picks_voice_and_pace(tmp_path, sarvam):
