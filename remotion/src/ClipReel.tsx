@@ -1,6 +1,6 @@
 import React from 'react';
 import {AbsoluteFill, Audio, OffthreadVideo, Sequence, interpolate, staticFile, useCurrentFrame, useVideoConfig} from 'remotion';
-import type {ClipCaption, ClipTimeline} from './clipTypes';
+import type {ClipCaption, ClipTimeline, SceneMode} from './clipTypes';
 import {SANS, SERIF} from './clipFonts';
 
 // News-outlet clip reel (1080x1920): the real footage with its own sound, a serif headline for the first seconds,
@@ -8,16 +8,23 @@ import {SANS, SERIF} from './clipFonts';
 const SIDE = 72;
 const SHADOW = '0 2px 18px rgba(0,0,0,0.55)';
 const CAPTION_TOP = 1190;
+const CAPTION_STACK = 892; // on the seam between the two people of a stack layout
+const CAPTION_SLIDE = 1330; // under the speaker's face in a slide layout (slide on top)
 const HEADLINE_BOTTOM = 470;
 const HEADLINE_TOP = 420;
 const TAG_TOP = 250;
 const HEAD_SUB_H = 136; // two lines of the in-headline subtitle
 
-// The headline sits above the picture when the first scene shows the whole frame.
-const headlineContain = (t: ClipTimeline) => {
-  const first = (t.scenes || []).find(([a, b]) => 0 >= a && 0 < b);
-  return (first ? first[2] : t.layout) === 'contain' && t.layout !== 'fill';
+// The scene's layout at second `sec` (stack/slide/broll exist only in a picture composed in Python).
+const modeAt = (t: ClipTimeline, sec: number): SceneMode => {
+  if (t.layout === 'fill') return 'fill';
+  const scene = (t.scenes || []).find(([a, b]) => sec >= a && sec < b);
+  const mode = scene ? scene[2] : t.layout;
+  return t.picture || mode === 'contain' || mode === 'fill' ? mode : 'crop';
 };
+
+// The headline sits above the picture when the first scene shows the whole frame.
+const headlineContain = (t: ClipTimeline) => modeAt(t, 0) === 'contain';
 const headlineInBlock = (t: ClipTimeline) => !headlineContain(t) && t.headline.position === 'bottom';
 
 export function cxAt(track: [number, number][], t: number): number {
@@ -35,7 +42,8 @@ export function cxAt(track: [number, number][], t: number): number {
 
 // Where the picture sits in "contain" layout (whole frame, full width, vertically centred).
 const containBox = (t: ClipTimeline) => {
-  const h = (t.video.height * t.width) / t.video.width;
+  const src = t.source || t.video;
+  const h = (src.height * t.width) / src.width;
   const top = Math.round((t.height - h) / 2);
   return {top, bottom: top + h, h};
 };
@@ -44,11 +52,18 @@ const Footage: React.FC<{t: ClipTimeline}> = ({t}) => {
   const frame = useCurrentFrame();
   const sec = frame / t.fps;
   const src = staticFile(t.video.src);
+  if (t.picture) {
+    // already laid out at the reel's size (crops cut from the source's own pixels)
+    return (
+      <AbsoluteFill style={{backgroundColor: '#000'}}>
+        <OffthreadVideo src={src} muted style={{position: 'absolute', left: 0, top: 0, width: t.width, height: t.height}} />
+      </AbsoluteFill>
+    );
+  }
   const cover = Math.max(t.width / t.video.width, t.height / t.video.height);
   const w = t.video.width * cover;
   const h = t.video.height * cover;
-  const scene = (t.scenes || []).find(([a, b]) => sec >= a && sec < b);
-  const mode = t.layout === 'fill' ? 'fill' : scene ? scene[2] : t.layout;
+  const mode = modeAt(t, sec);
   if (mode === 'contain') {
     const box = containBox(t);
     return (
@@ -138,8 +153,7 @@ const Mask: React.FC<{t: ClipTimeline; edge: 'top' | 'bottom'; share: number; at
   const {durationInFrames} = useVideoConfig();
   const k = interpolate(frame, [0, 4, durationInFrames - 4, durationInFrames], [0, 1, 1, 0],
     {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'});
-  const scene = (t.scenes || []).find(([a, b]) => at >= a && at < b);
-  const contain = (t.layout === 'fill' ? 'fill' : scene ? scene[2] : t.layout) === 'contain';
+  const contain = modeAt(t, at) === 'contain';
   const box = contain ? containBox(t) : {top: 0, bottom: t.height, h: t.height};
   const h = Math.round(box.h * share);
   const top = edge === 'top' ? box.top : box.bottom - h;
@@ -176,11 +190,14 @@ export const ClipReel: React.FC<ClipTimeline> = (t) => {
   const {fps} = useVideoConfig();
   const f = (s: number) => Math.round(s * fps);
   const headEnd = Math.min(t.durationInFrames, f(t.headline.end));
-  // subtitles sit under the picture in whole-frame scenes, in the lower third otherwise
+  // subtitles sit under the picture in whole-frame scenes, on the seam of a stack, under the speaker's face in a
+  // slide layout, in the lower third otherwise
   const capTop = (at: number) => {
-    const scene = (t.scenes || []).find(([a, b]) => at >= a && at < b);
-    const mode = t.layout === 'fill' ? 'fill' : scene ? scene[2] : t.layout;
-    return mode === 'contain' ? containBox(t).bottom + 80 : CAPTION_TOP;
+    const mode = modeAt(t, at);
+    if (mode === 'contain') return containBox(t).bottom + 80;
+    if (mode === 'stack') return CAPTION_STACK;
+    if (mode === 'slide') return CAPTION_SLIDE;
+    return CAPTION_TOP;
   };
   return (
     <AbsoluteFill style={{backgroundColor: '#000'}}>
