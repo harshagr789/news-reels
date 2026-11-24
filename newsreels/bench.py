@@ -18,37 +18,119 @@ COPY = ("story.json", "dossier.json", "script.json", "video.json", "edit.json", 
 
 def _upscale(m: dict) -> float:
     w, h = (m.get("px") or [m.get("width") or 0, m.get("height") or 0])[:2]
-    return max(W / w, H / h) if w and h else 1.0
+    if not (w and h):
+        return 1.0
+    b = m.get("box") or [0, 0, 1, 1]
+    return max(W / (w * (b[2] - b[0])), H / (h * (b[3] - b[1])))
 
 
-def _faces_cut(sh: dict, m: dict) -> int:
-    """Faces that the shot's crop (at its tightest zoom) cuts through or leaves out, while part stays visible
-    or the face was the subject."""
-    if sh.get("fit") != "cover" or not m.get("faces"):
-        return 0
-    crop = _crop(m)
+def _legacy_rect(m: dict, focus, z: float, pos=None, origin=None) -> list[float]:
+    """Source rectangle [x0, y0, x1, y1] (fractions) of a Phase 0 cover crop: object-position + zoom about the
+    origin."""
+    crop = _crop({**m, "focus": focus})
     wi, hi = crop["scaled"]
-    px, py = sh.get("pos") or crop["pos"]
+    px, py = pos or crop["pos"]
     ox, oy = (wi - W) * px, (hi - H) * py
+    cx, cy = (origin or crop["origin"])[0] * W, (origin or crop["origin"])[1] * H
+    # output (u, v) shows source ((u - cx) / z + cx + ox) / wi
+    return [((0 - cx) / z + cx + ox) / wi, ((0 - cy) / z + cy + oy) / hi,
+            ((W - cx) / z + cx + ox) / wi, ((H - cy) / z + cy + oy) / hi]
+
+
+def _sig(faces: list) -> list:
+    """Faces that matter: at least 60% of the biggest face's height and not tiny."""
+    big = max((f[3] for f in faces), default=0)
+    return [f for f in faces if f[3] >= max(0.6 * big, 0.035)]
+
+
+def _cut(rects: list[list[float]], faces: list) -> int:
+    """Faces less than 90% inside every one of the rects (a face in either stack panel is not cut)."""
+    from .reframe import inside
+    n = 0
+    for f in _sig(faces):
+        b = [f[0], f[1], f[0] + f[2], f[1] + f[3]]
+        if max((inside(r, b) for r in rects), default=0.0) < 0.9:
+            n += 1
+    return n
+
+
+def _views(sh: dict, m: dict, t: float | None = None) -> list[list[list[float]]]:
+    """The source rectangles a shot shows: one list per moment checked (start/end of a camera move, or a source
+    time for clips), each holding one rect (two for stack). [] for contain/cards."""
+    from .reframe import STACK_H, track_at, view_rect
+    fit = sh.get("fit")
+    if fit == "contain" or sh.get("kind") == "card":
+        return [[[0.0, 0.0, 1.0, 1.0]]]
+    zs = sh.get("zoom") or [1.0, 1.0]
+    if sh.get("px"):
+        px, box = sh["px"], sh.get("box") or [0, 0, 1, 1]
+        if fit == "stack":
+            return [[view_rect(px, box, p["cam"], p["zoom"] * z, W, STACK_H) for p in sh["panels"]] for z in zs]
+        if sh.get("track") and t is not None:
+            return [[view_rect(px, box, track_at(sh["track"], t), z)] for z in zs]
+        if sh.get("cam"):
+            return [[view_rect(px, box, c, z)] for c, z in zip(sh["cam"], zs)]
+    pos = sh.get("pos")
+    return [[_legacy_rect(m, m.get("focus") or [0.5, 0.45], max(zs), pos, sh.get("origin"))]]
+
+
+def _p0_views(sh: dict, m: dict) -> list[list[list[float]]]:
+    """What Phase 0 framing showed for the same shot: a static crop on the old focus (area-weighted mean of
+    Haar faces), contain only for graphics/tiny sources."""
+    if sh.get("kind") == "card":
+        return [[[0.0, 0.0, 1.0, 1.0]]]
+    w, h = (m.get("px") or [0, 0])[:2]
+    up = max(W / w, H / h) if w and h else 1.0
+    if m.get("graphic") or up > 3.2 or (m["kind"] == "image" and (m.get("aspect") or 1) > 2.4):
+        return [[[0.0, 0.0, 1.0, 1.0]]]
     z = max(sh.get("zoom") or [1.0])
-    cx, cy = (sh.get("origin") or [0.5, 0.5])[0] * W, (sh.get("origin") or [0.5, 0.5])[1] * H
-    cut = 0
-    for (x, y, fw, fh) in m["faces"]:
-        l, r = ((x * wi - ox) - cx) * z + cx, (((x + fw) * wi - ox) - cx) * z + cx
-        t, b = ((y * hi - oy) - cy) * z + cy, (((y + fh) * hi - oy) - cy) * z + cy
-        inside = max(0.0, min(r, W) - max(l, 0)) * max(0.0, min(b, H) - max(t, 0)) / max(1e-6, (r - l) * (b - t))
-        if inside < 0.9:
-            cut += 1
-    return cut
+    return [[_legacy_rect({k: v for k, v in m.items() if k != "box"}, m.get("focus0") or m.get("focus") or [0.5, 0.45],
+                          z)]]
+
+
+def _played(sh: dict, d: float) -> list[float]:
+    """Source times a clip shot shows (trim .. trim + d, wrapping when it loops)."""
+    t0, ln = float(sh.get("trim") or 0), float(sh.get("clipLen") or 0) or 1e9
+    return [t0 + ((k * 0.5) % max(0.5, ln - t0)) for k in range(int(d / 0.5) + 1)]
+
+
+def _shot_quality(sh: dict, m: dict, d: float) -> dict:
+    """faces_cut / subject samples lost for one shot, with the new framing and with Phase 0's."""
+    from .reframe import inside
+    q = {"cut": 0, "cut_p0": 0, "lost": 0, "lost_p0": 0, "n": 0}
+    if m.get("kind") == "image" or sh.get("kind") == "image":
+        faces = m.get("faces") or []
+        if faces:
+            q["cut"] = max(_cut(r, faces) for r in _views(sh, m))
+            q["cut_p0"] = max(_cut(r, faces) for r in _p0_views(sh, m))
+        return q
+    times = _played(sh, d)
+    fs = {round(s[0], 2): s[1] for s in m.get("fs") or []}
+    subj = m.get("subj") or []
+    for t in times:
+        near = min(fs, key=lambda x: abs(x - t), default=None)
+        if near is not None and abs(near - t) <= 0.3:
+            q["cut"] = max(q["cut"], max(_cut(r, fs[near]) for r in _views(sh, m, t)))
+            q["cut_p0"] = max(q["cut_p0"], max(_cut(r, fs[near]) for r in _p0_views(sh, m)))
+        s = min(subj, key=lambda x: abs(x[0] - t), default=None)
+        if s is not None and abs(s[0] - t) <= 0.3:
+            b = [s[1], s[2], s[1] + s[3], s[2] + s[4]]
+            q["n"] += 1
+            q["lost"] += int(min(max(inside(r, b) for r in rr) for rr in _views(sh, m, t)) < 0.5)
+            q["lost_p0"] += int(min(max(inside(r, b) for r in rr) for rr in _p0_views(sh, m)) < 0.5)
+    return q
 
 
 def score(timeline: dict, media: list[dict]) -> dict:
+    from .reframe import STACK_H, cover_scale
     idx = {m["id"]: m for m in media}
     shots = timeline.get("shots") or []
     dur = float(timeline.get("duration") or 0) or 1.0
     per: dict[str, float] = {}
-    video = cards = contain = 0.0
-    upscale, faces_cut, repeats = 1.0, 0, 0
+    video = cards = contain = stack = 0.0
+    upscale, repeats = 1.0, 0
+    tot = {"cut": 0, "cut_p0": 0, "lost": 0, "lost_p0": 0, "n": 0}
+    clip_cut = 0
     for j, sh in enumerate(shots):
         end = sh["end"] if j + 1 < len(shots) else timeline.get("duration", sh["end"])
         d = max(0.0, end - sh["start"])
@@ -60,15 +142,27 @@ def score(timeline: dict, media: list[dict]) -> dict:
         m = idx.get(mid, {})
         video += d if sh.get("kind") == "video" else 0.0
         contain += d if sh.get("fit") == "contain" else 0.0
-        if sh.get("fit") == "cover" and m:
-            upscale = max(upscale, _upscale(m) * max(sh.get("zoom") or [1.0]))
-            faces_cut += _faces_cut(sh, m)
+        stack += d if sh.get("fit") == "stack" else 0.0
+        if m and sh.get("fit") in ("cover", "stack"):
+            if sh.get("fit") == "stack" and sh.get("px"):
+                s0 = cover_scale(sh["px"], sh.get("box") or [0, 0, 1, 1], W, STACK_H)
+                upscale = max(upscale, s0 * max(p["zoom"] for p in sh["panels"]) * max(sh.get("zoom") or [1.0]))
+            else:
+                upscale = max(upscale, _upscale(m) * max(sh.get("zoom") or [1.0]))
+        if m:
+            q = _shot_quality(sh, m, d)
+            for k in tot:
+                tot[k] += q[k]
+            if sh.get("kind") == "video":
+                clip_cut += q["cut"]
         if j and shots[j - 1].get("media") == mid and sh.get("kind") == "image":
             repeats += 1
     first = shots[0] if shots else {}
     return {"shots": len(shots), "distinct": len(per), "video_share": round(video / dur, 3),
             "top_share": round(max(per.values(), default=0.0) / dur, 3), "card_share": round(cards / dur, 3),
-            "contain_share": round(contain / dur, 3), "back_to_back": repeats, "faces_cut": faces_cut,
+            "contain_share": round(contain / dur, 3), "stack_share": round(stack / dur, 3), "back_to_back": repeats,
+            "faces_cut": tot["cut"], "faces_cut_p0": tot["cut_p0"], "clip_faces_cut": clip_cut,
+            "subject_samples": tot["n"], "subject_lost": tot["lost"], "subject_lost_p0": tot["lost_p0"],
             "max_upscale": round(upscale, 2),
             "opening": "card" if first.get("kind") in (None, "card") else
                        ("graphic" if first.get("graphic") else first.get("kind"))}
@@ -140,12 +234,19 @@ def summary(res: dict[str, dict]) -> dict:
     if not ok:
         return {}
     n = len(ok)
-    avg = lambda k: round(sum(r[k] for r in ok) / n, 3)  # noqa: E731
-    return {"stories": n, "video_share": avg("video_share"), "no_video": sum(r["video_share"] == 0 for r in ok),
-            "distinct": avg("distinct"), "top_share": avg("top_share"), "card_share": avg("card_share"),
-            "contain_share": avg("contain_share"), "back_to_back": sum(r["back_to_back"] for r in ok),
-            "faces_cut": sum(r["faces_cut"] for r in ok), "over_2_5x": sum(r["max_upscale"] > 2.5 for r in ok),
-            "weak_opening": sum(r["opening"] in ("card", "graphic") for r in ok)}
+    avg = lambda k: round(sum(r.get(k, 0) for r in ok) / n, 3)  # noqa: E731
+    tot = lambda k: sum(r.get(k, 0) for r in ok)  # noqa: E731
+    out = {"stories": n, "video_share": avg("video_share"), "no_video": sum(r["video_share"] == 0 for r in ok),
+           "distinct": avg("distinct"), "top_share": avg("top_share"), "card_share": avg("card_share"),
+           "contain_share": avg("contain_share"), "stack_share": avg("stack_share"),
+           "back_to_back": tot("back_to_back"), "faces_cut": tot("faces_cut"), "faces_cut_p0": tot("faces_cut_p0"),
+           "clip_faces_cut": tot("clip_faces_cut"), "over_2_5x": sum(r["max_upscale"] > 2.5 for r in ok),
+           "weak_opening": sum(r["opening"] in ("card", "graphic") for r in ok)}
+    samples = tot("subject_samples")
+    if samples:
+        out.update({"subject_lost": round(tot("subject_lost") / samples, 3),
+                    "subject_lost_p0": round(tot("subject_lost_p0") / samples, 3)})
+    return out
 
 
 def add_cli(sp) -> None:
@@ -154,8 +255,9 @@ def add_cli(sp) -> None:
     p.add_argument("--set", help="a file listing story folders, one per line (e.g. config/bench_stories.txt)")
     p.add_argument("--rebuild", action="store_true", help="rebuild media index + timeline with the current code")
     p.add_argument("--work", default="runs/_bench/work", help="scratch folder for --rebuild")
-    p.add_argument("--save", help="write results to runs/_bench/<name>.json")
-    p.add_argument("--compare", help="a saved result name to compare against")
+    p.add_argument("--save", help="write results to <bench-dir>/<name>.json")
+    p.add_argument("--compare", help="a saved result name (in --bench-dir) to compare against")
+    p.add_argument("--bench-dir", default="runs/_bench", help="where --save writes and --compare reads results")
     p.set_defaults(fn=_cmd)
 
 
@@ -165,7 +267,8 @@ def _cmd(a) -> None:
         paths += [x.strip() for x in Path(a.set).read_text(encoding="utf-8").splitlines()
                   if x.strip() and not x.startswith("#") and Path(x.strip()).exists()]
     res = bench(paths, a.rebuild, Path(a.work).resolve())
-    base = read_json(Path("runs") / "_bench" / f"{a.compare}.json", None) if a.compare else None
+    bdir = Path(a.bench_dir)
+    base = read_json(bdir / f"{a.compare}.json", None) if a.compare else None
     for k, r in res.items():
         print(k, json.dumps(r))
     s = summary(res)
@@ -173,4 +276,4 @@ def _cmd(a) -> None:
     if base:
         print("BEFORE ", json.dumps(base.get("summary", {})))
     if a.save:
-        write_json(Path("runs") / "_bench" / f"{a.save}.json", {"results": res, "summary": s})
+        write_json(bdir / f"{a.save}.json", {"results": res, "summary": s})

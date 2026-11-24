@@ -109,20 +109,45 @@ def _face_warnings(m: dict, crop: dict, scale: float) -> list[str]:
         bot = ((y + fh) * hi - oy - cy) * scale + cy
         left = (x * wi - ox - cx) * scale + cx
         right = ((x + fw) * wi - ox - cx) * scale + cx
-        if right < 0 or left > W or bot < 0 or top > H:
-            continue
-        for zone, (z0, z1) in TEXT_ZONES.items():
-            if zone == "stat":
-                continue
-            if max(0, min(bot, z1) - max(top, z0)) / max(1, bot - top) > 0.35:
-                out.append(zone)
+        out += _zones(top, bot, left, right)
     return sorted(set(out))
 
 
+def _zones(top: float, bot: float, left: float, right: float) -> list[str]:
+    if right < 0 or left > W or bot < 0 or top > H:
+        return []
+    return [zone for zone, (z0, z1) in TEXT_ZONES.items()
+            if zone != "stat" and max(0, min(bot, z1) - max(top, z0)) / max(1, bot - top) > 0.35]
+
+
+def _framed_warnings(m: dict, shot: dict) -> list[str]:
+    """Text zones (headline, captions) a chosen face sits under, for a cover shot with a camera (`cam`)."""
+    from .reframe import view_rect
+    out = []
+    keep = m.get("subject")
+    for z, cam in zip(shot["zoom"], shot["cam"]):
+        r = view_rect(m["px"], shot["box"], cam, z)
+        for (x, y, fw, fh) in m.get("faces") or []:
+            if keep and not (keep[0] - 1e-3 <= x and x + fw <= keep[2] + 1e-3):
+                continue  # background faces are not the subject
+            sx, sy = W / (r[2] - r[0]), H / (r[3] - r[1])
+            out += _zones((y - r[1]) * sy, (y + fh - r[1]) * sy, (x - r[0]) * sx, (x + fw - r[0]) * sx)
+    return sorted(set(out))
+
+
+def _box(m: dict) -> list[float]:
+    b = m.get("box")
+    return [float(v) for v in b] if b and len(b) == 4 and b[2] > b[0] and b[3] > b[1] else [0.0, 0.0, 1.0, 1.0]
+
+
 def _upscale(m: dict) -> float:
-    """How much a cover crop to 1080x1920 enlarges the source (1 = native pixels); 1 when the size is unknown."""
+    """How much a cover crop to 1080x1920 enlarges the source's usable picture (`box`; 1 = native pixels);
+    1 when the size is unknown."""
     w, h = (m.get("px") or [m.get("width") or 0, m.get("height") or 0])[:2]
-    return max(W / w, H / h) if w and h else 1.0
+    if not (w and h):
+        return 1.0
+    b = _box(m)
+    return max(W / (w * (b[2] - b[0])), H / (h * (b[3] - b[1])))
 
 
 def _zoom_cap(zoom: list[float], m: dict, cap: float) -> list[float]:
@@ -132,30 +157,128 @@ def _zoom_cap(zoom: list[float], m: dict, cap: float) -> list[float]:
     return [z0, z1]
 
 
+CONTAIN_VIEW = [0, 470, 1080, 640]     # charts, screen recordings, small sources: full width, between the texts
+COMPACT_VIEW = [0, 490, 1080, 300]     # ... above a stat card
+PRODUCT_VIEW = [0, 400, 1080, 1100]    # a product on a flat background: big, the background fills the rest
+
+
+def _contain(base: dict, m: dict, part: list | None = None) -> dict:
+    """Whole picture (inside its box, or `part` of it) on a blurred copy, or on its flat background colour."""
+    b = [float(v) for v in part] if part and len(part) == 4 else _box(m)
+    px = m.get("px")
+    shot = {**base, "fit": "contain", "zoom": [1.0, 1.03 if base.get("kind") == "video" else 1.05],
+            "origin": [0.5, 0.42]}
+    if not px:
+        return shot
+    shot.update({"px": list(px), "box": b})
+    if m.get("bg") and m.get("product"):
+        shot.update({"bg": m["bg"], "view": list(PRODUCT_VIEW)})
+    else:
+        a = px[0] * (b[2] - b[0]) / max(1e-6, px[1] * (b[3] - b[1]))
+        hgt = int(min(1000, max(640, W / max(a, 1e-6))))
+        shot["view"] = [0, 470, W, hgt] if hgt > 640 else list(CONTAIN_VIEW)
+    return shot
+
+
+def _stack(base: dict, m: dict, panels: list, cap: float) -> dict:
+    from .reframe import stack_panels
+    return {**base, "fit": "stack", "px": list(m["px"]), "box": _box(m), "zoom": [1.0, 1.04],
+            "panels": stack_panels(m["px"], _box(m), panels, cap)}
+
+
+def _photo_cover(base: dict, m: dict, style: str, cap: float) -> dict:
+    """Cover shot of a photo with a camera move that keeps the subject (chosen faces / product) inside the frame
+    from the first frame to the last."""
+    from .reframe import FACE_Y, cam_for, fit_zoom, window
+    px, box = m["px"], _box(m)
+    subj = m.get("subject")
+    zfit = fit_zoom(px, box, subj, margin=0.85)  # the subject's padding may shrink a little, the faces may not
+    zoom = [round(min(z, zfit), 3) for z in
+            _zoom_cap({"push": [1.03, 1.13], "punch": [1.28, 1.36], "pan": [1.08, 1.08]}[style], m, cap)]
+    if style != "pan" and zoom[1] - zoom[0] < 0.03:
+        style = "pan"  # no room to zoom in: move across instead
+        zoom = [round(min(z, zfit), 3) for z in _zoom_cap([1.08, 1.08], m, cap)]
+    fx, fy = m.get("focus") or [0.5, 0.45]
+    shot = {**base, "fit": "cover", "px": list(px), "box": box, "zoom": zoom, "style": style}
+
+    def cam(z):
+        _, wh = window(px, box, z)
+        pref = [fx, fy + (0.5 - FACE_Y) * wh] if m.get("faces") and subj else [fx, fy]
+        return cam_for(px, box, subj, pref, z)
+    # zooms hold the camera centre that keeps the subject inside at the tightest zoom: the view only grows
+    # around it, so the subject stays inside through the whole move (the renderer keeps the view in the box)
+    cams = [cam(max(zoom))] * 2
+    if style == "pan":
+        z = max(zoom)
+        ww, _ = window(px, box, z)
+        lo, hi = box[0] + ww / 2, box[2] - ww / 2
+        if subj:
+            lo, hi = max(lo, subj[2] - ww / 2), min(hi, subj[0] + ww / 2)
+        if hi - lo > 0.02:
+            d = min(0.36 * ww, hi - lo) / 2
+            a = min(max(lo, cams[0][0] - d), hi - 2 * d)
+            cams = [[round(a, 4), cams[0][1]], [round(a + 2 * d, 4), cams[1][1]]]
+        else:  # no room to pan: a slow pull-out instead
+            z0 = min(1.14, zfit, _zoom_cap([1.14, 1.14], m, cap)[0])
+            shot["zoom"] = [round(z0, 3), round(min(1.04, z0), 3)]
+            cams = [cam(z0)] * 2
+    shot["cam"] = cams
+    return shot
+
+
 def _variant(m: dict | None, v: int, n: int, dur: float, block: int, cap: float = 2.5,
-             contain_at: float = 3.2) -> dict:
+             contain_at: float = 3.2, stack_on: bool = True) -> dict:
     """Shot description for media `m`; v = which of `block` consecutive shots of the same item this is.
     `cap`: largest enlargement zooms may reach; `contain_at`: sources that would need more than this just to
-    fill the frame are shown whole on a blurred backdrop instead."""
+    fill the frame are shown whole on a blurred backdrop instead; `stack_on`: allow split-screen two-shots
+    (else they are shown whole). Items analysed by newsreels.reframe (`px`)
+    get exact framing: a crop track for clips, a subject-safe camera move for photos, and per-shot layouts
+    (cover / contain / stack)."""
     if not m:
         return {"kind": "card", "src": None, "credit": "", "zoom": [1.0, 1.06], "origin": [0.5, 0.5]}
+    from .reframe import layout_for, track_slice, track_zoom
     base = {"src": m["path"], "credit": m.get("credit", ""), "rights": m.get("rights", ""),
             "graphic": bool(m.get("graphic"))}
+    framed = bool(m.get("px"))
     if m["kind"] == "clip":
         clip_len = float(m.get("duration") or 8)
-        trim = round(min(max(0.0, clip_len - dur), clip_len * v / max(1, block)), 2)
-        vid = {**base, "kind": "video", "trim": trim, "loop": clip_len - trim < dur, "clipLen": clip_len}
-        if m.get("graphic") or _upscale(m) > contain_at:
-            # screen recordings, charts and tiny sources: the whole frame, readable, over a blurred copy
-            return {**vid, "fit": "contain", "zoom": [1.0, 1.03], "origin": [0.5, 0.42]}
+        trim = _clean_trim(m, clip_len, dur, min(max(0.0, clip_len - dur), clip_len * v / max(1, block)))
+        loop = clip_len - trim < dur
+        vid = {**base, "kind": "video", "trim": trim, "loop": loop, "clipLen": clip_len}
+        end = clip_len if loop else trim + dur
+        lay, panels = layout_for(m, trim, end) if framed else ("cover", None)
+        if m.get("graphic") or _upscale(m) > contain_at or lay == "contain":
+            # screen recordings, charts, groups and tiny sources: the whole frame, readable, over a blurred copy
+            return _contain(vid, m, panels if lay == "contain" and not m.get("graphic") else None)
+        if lay == "stack" and panels:
+            if stack_on:
+                return _stack(vid, m, panels, cap)
+            return _contain(vid, m)
         crop = _crop(m)
         zoom = _zoom_cap([1.0, 1.06] if v % 2 == 0 else [1.32, 1.38], m, cap)
-        return {**vid, "fit": "cover", "pos": crop["pos"], "origin": crop["origin"], "zoom": zoom}
-    if m.get("graphic") or (m.get("aspect") or 1) > 2.4 or _upscale(m) > contain_at:
-        # charts, screenshots, panoramas, small photos: show all of it on a blurred backdrop
-        return {**base, "kind": "image", "fit": "contain", "zoom": [1.0, 1.05], "origin": [0.5, 0.42]}
-    crop = _crop(m)
+        shot = {**vid, "fit": "cover", "pos": crop["pos"], "origin": crop["origin"], "zoom": zoom}
+        if framed and m.get("track"):
+            zmax = track_zoom(m, m["track"], trim, end, _box(m))
+            shot.update({"px": list(m["px"]), "box": _box(m), "track": track_slice(m["track"], trim, end),
+                         "zoom": [round(max(1.0, min(z, zmax)), 3) for z in zoom]})
+        return shot
+    # (framed photos also get `pos`, object-position for the cover still, Cover.tsx)
+    if m.get("graphic") or (m.get("aspect") or 1) > 2.4 or _upscale(m) > contain_at or \
+            (framed and m.get("layout") == "contain"):
+        # charts, screenshots, panoramas, small photos, group photos: all of it on a blurred backdrop
+        return {**_contain({**base, "kind": "image"}, m), "pos": _crop(m)["pos"]}
+    if framed and m.get("layout") == "stack" and m.get("panels") and stack_on:
+        shot = _stack({**base, "kind": "image"}, m, m["panels"], cap)
+        return {**shot, "pos": _crop({**m, "focus": shot["panels"][0]["cam"]})["pos"]}
     style = ["push", "punch", "pan"][v % 3] if block > 1 else ["push", "pan"][n % 2]
+    if framed:
+        if m.get("product") and m.get("subject") and _product_too_big(m):
+            return {**_contain({**base, "kind": "image"}, m), "pos": _crop(m)["pos"]}
+        shot = _photo_cover({**base, "kind": "image"}, m, style, cap)
+        shot["faceWarnings"] = _framed_warnings(m, shot)
+        shot["pos"] = _crop({**m, "focus": shot["cam"][0]})["pos"]
+        return shot
+    crop = _crop(m)
     zoom = _zoom_cap({"push": [1.03, 1.13], "punch": [1.28, 1.36], "pan": [1.08, 1.08]}[style], m, cap)
     shot = {**base, "kind": "image", "fit": "cover", "pos": crop["pos"], "origin": crop["origin"], "zoom": zoom,
             "style": style}
@@ -167,6 +290,60 @@ def _variant(m: dict | None, v: int, n: int, dur: float, block: int, cap: float 
             shot["zoom"] = _zoom_cap([1.14, 1.04], m, cap)
     shot["faceWarnings"] = _face_warnings(m, crop, max(shot["zoom"]))
     return shot
+
+
+_TIME = r"(\d+(?::\d{1,2})?(?:\.\d+)?)"
+_RANGE = re.compile(_TIME + r"\s*s?\s*(?:-|–|to)\s*" + _TIME + r"\s*(?:s\b|sec|seconds?)?", re.I)
+_POINT = re.compile(r"(?:at|and|,)\s*" + _TIME + r"\s*(?:s\b|sec|seconds?)?", re.I)
+_BAD = re.compile(r"\b(avoid|skip|interrupt\w*|cuts? (?:to|away)|split[- ]screen|presenter|studio|montage)\b", re.I)
+
+
+def _secs(x: str) -> float:
+    if ":" in x:
+        a, b = x.split(":", 1)
+        return int(a) * 60 + float(b)
+    return float(x)
+
+
+def avoid_ranges(m: dict) -> list[list[float]]:
+    """Seconds of a clip not to show: `avoid` [[a, b], ...] when the media checker gives it, else the times its
+    note names next to words like avoid / split-screen / presenter interrupts ("avoid ... at 6-7 seconds",
+    "presenter at 0:00, 0:05-0:06 and 0:08")."""
+    out = [[float(a), float(b)] for a, b in (m.get("avoid") or []) if float(b) > float(a)]
+    note = str((m.get("check") or {}).get("note") or "")
+    if not out and _BAD.search(note):
+        text = note
+        for a, b in [(r.group(1), r.group(2)) for r in _RANGE.finditer(note)]:
+            out.append([_secs(a), _secs(b) + 0.5])
+        text = _RANGE.sub(" ", text)
+        for r in _POINT.finditer(text):
+            t = _secs(r.group(1))
+            out.append([max(0.0, t - 0.3), t + 1.0])
+    dur = float(m.get("duration") or 0) or 1e9
+    return [[round(a, 2), round(min(b, dur), 2)] for a, b in out if a < dur]
+
+
+def _clean_trim(m: dict, clip_len: float, dur: float, want: float) -> float:
+    """Where in the clip this shot starts: `want`, or the nearest start whose seconds avoid what the media checker
+    flagged (a cut to a split screen, a studio presenter); the least flagged start when no start is clean."""
+    bad = avoid_ranges(m)
+    if not bad:
+        return round(want, 2)
+    hi = max(0.0, clip_len - dur)
+    starts = sorted({round(min(hi, max(0.0, x)), 2) for x in [want, 0.0, hi] + [b for _, b in bad] +
+                     [a - dur for a, _ in bad]} | {round(k * 0.25, 2) for k in range(int(hi / 0.25) + 1)})
+
+    def overlap(t):
+        return sum(max(0.0, min(t + dur, b) - max(t, a)) for a, b in bad)
+    return min(starts, key=lambda t: (round(overlap(t), 2), abs(t - want)))
+
+
+def _product_too_big(m: dict) -> bool:
+    """A product (on a flat background) that a 9:16 cover crop would cut."""
+    from .reframe import window
+    ww, wh = window(m["px"], _box(m))
+    s = m["subject"]
+    return s[2] - s[0] > ww * 1.001 or s[3] - s[1] > wh * 1.001
 
 
 def _words(t: str) -> set[str]:
@@ -347,9 +524,12 @@ def build_timeline(story: Story) -> dict:
         for j, (mid, b0, b1, v, block) in enumerate(plan):
             sh = _variant(media.get(mid) if mid != "card" else None, v, len(shots), b1 - b0, block,
                           cap=float(s.get("render.max_upscale", 2.5)),
-                          contain_at=float(s.get("render.contain_upscale", 3.2)))
+                          contain_at=float(s.get("render.contain_upscale", 3.2)),
+                          stack_on=bool(s.get("render.stack", True)))
             if sh.get("fit") == "contain" and isinstance(g.get("stat"), dict):
                 sh["compact"] = True  # keep the whole chart above the stat card
+                if sh.get("view"):
+                    sh["view"] = list(COMPACT_VIEW)
             sh.update({"start": round(b0, 3), "end": round(b1, 3), "seg": i, "media": mid,
                        "transition": "fade" if j == 0 and i > 0 else ("cut" if j else "none")})
             for z in sh.pop("faceWarnings", []):

@@ -124,20 +124,25 @@ def _manifest_items(f: Path, rel: str) -> list[dict]:
 
 
 def _annotate(story: Story, items: list[dict]) -> None:
-    """Faces, crop focus and the screenshot/chart flag for each item (cached by file size + mtime)."""
+    """Faces, subject, crop track/layouts and the screenshot/chart flag for each item (newsreels.reframe; cached
+    by file size + mtime + analysis version)."""
     from .media_analysis import analyze_clip, analyze_image
+    from .reframe import VERSION
+    keys = ("faces", "focus", "graphic", "aspect", "px", "box", "bg", "subject", "layout", "panels", "product",
+            "track", "layouts", "subj", "fs", "focus0")
     cache_p = story.p("media", "analysis.json")
     cache = read_json(cache_p, {}) or {}
     for it in items:
         p = story.p(it["path"])
         key = f"{it['path']}|{p.stat().st_size}|{int(p.stat().st_mtime)}"
-        if key not in cache:
+        if (cache.get(key) or {}).get("v") != VERSION:
             hint = f"{it.get('shot', '')} {it.get('why', '')}"
             try:
                 cache[key] = (analyze_image if it["kind"] == "image" else analyze_clip)(p, hint)
             except Exception as e:  # noqa: BLE001 - analysis is an enhancement, never a blocker
-                cache[key] = {"faces": [], "focus": [0.5, 0.45], "graphic": False, "error": str(e)[:120]}
-        it.update({k: cache[key].get(k) for k in ("faces", "focus", "graphic", "aspect", "px")})
+                cache[key] = {"faces": [], "focus": [0.5, 0.45], "graphic": False, "error": str(e)[:120],
+                              "v": VERSION}
+        it.update({k: cache[key][k] for k in keys if cache[key].get(k) is not None})
         it["blocked"] = _blocked(it)
     write_json(cache_p, cache)
 

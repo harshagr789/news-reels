@@ -3,6 +3,7 @@ screenshots, charts and other flat graphics (which should not open a reel)."""
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -60,15 +61,9 @@ def is_graphic(score: float, white: float, text_hint: str = "") -> bool:
     return (score > 0.5 and white > 0.5) or bool(GRAPHIC_WORDS.search(text_hint))
 
 
-def analyze_image(path: Path, text_hint: str = "", img=None) -> dict:
-    import cv2
-    img = _load(path) if img is None else img
-    if img is None:
-        return {"faces": [], "focus": [0.5, 0.4], "graphic": bool(GRAPHIC_WORDS.search(text_hint)), "score": None}
-    h, w = img.shape[:2]
-    scale = 900 / max(h, w) if max(h, w) > 900 else 1.0
-    small = cv2.resize(img, (int(w * scale), int(h * scale))) if scale < 1 else img
-    gray = cv2.equalizeHist(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
+def _legacy_focus(gray) -> list[float]:
+    """Phase 0 framing (area-weighted mean of Haar faces, else the salient centre); kept only as the benchmark's
+    baseline."""
     faces = _faces(gray)
     if faces:
         areas = [fw * fh for (_, _, fw, fh) in faces]
@@ -76,25 +71,63 @@ def analyze_image(path: Path, text_hint: str = "", img=None) -> dict:
         fy = sum((y + fh / 2) * a for (_, y, _, fh), a in zip(faces, areas)) / sum(areas)
     else:
         fx, fy = _salient_center(gray)
-    score, white = graphic_score(small)
-    return {"faces": [[round(float(v), 4) for v in f] for f in faces], "focus": [round(float(fx), 3), round(float(fy), 3)],
-            "graphic": is_graphic(score, white, text_hint), "score": round(score, 3), "white": round(white, 3),
-            "aspect": round(w / h, 3), "px": [int(w), int(h)]}
+    return [round(float(fx), 3), round(float(fy), 3)]
+
+
+def analyze_image(path: Path, text_hint: str = "", img=None) -> dict:
+    """Faces (YuNet), the subject to keep in frame and a layout (newsreels.reframe), flat borders, and the
+    graphic flag - measured on the content inside flat borders, so a product on a white background is a photo,
+    not a chart."""
+    import cv2
+
+    from .reframe import VERSION, analyze_photo
+    img = _load(path) if img is None else img
+    if img is None:
+        return {"faces": [], "focus": [0.5, 0.4], "graphic": bool(GRAPHIC_WORDS.search(text_hint)), "score": None,
+                "v": VERSION}
+    h, w = img.shape[:2]
+    scale = 900 / max(h, w) if max(h, w) > 900 else 1.0
+    small = cv2.resize(img, (int(w * scale), int(h * scale))) if scale < 1 else img
+    gray = cv2.equalizeHist(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
+    fr = analyze_photo(img, (w, h))
+    sh, sw = small.shape[:2]
+    b = fr["box"]
+    content = small[int(b[1] * sh):max(int(b[1] * sh) + 2, int(b[3] * sh)),
+                    int(b[0] * sw):max(int(b[0] * sw) + 2, int(b[2] * sw))]
+    score, white = graphic_score(content)
+    graphic = is_graphic(score, white, text_hint) and not (fr.get("product") and not GRAPHIC_WORDS.search(text_hint))
+    if fr.get("focus"):
+        focus = fr["focus"]
+    else:
+        cx, cy = _salient_center(cv2.cvtColor(content, cv2.COLOR_BGR2GRAY))
+        focus = [round(b[0] + cx * (b[2] - b[0]), 3), round(b[1] + cy * (b[3] - b[1]), 3)]
+    return {**fr, "focus": focus, "graphic": graphic, "score": round(score, 3), "white": round(white, 3),
+            "aspect": round(w / h, 3), "px": [int(w), int(h)], "focus0": _legacy_focus(gray), "v": VERSION}
 
 
 def analyze_clip(path: Path, text_hint: str = "") -> dict:
-    """Analyse the middle frame of a clip (screen recordings of web pages count as graphics)."""
-    import subprocess
-
+    """A moving, subject-aware crop track, letterbox/ticker box and per-shot layouts (newsreels.reframe) plus
+    the middle frame's faces and the graphic flag (screen recordings of web pages count as graphics)."""
     import cv2
+
+    from .reframe import VERSION, analyze_video, track_at
+    a = analyze_video(path)
+    w, h = a["px"]
+    dur = a["track"][-1][0] if a.get("track") else 0
+    focus0 = [0.5, 0.5]
     try:
-        dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
-                                    str(path)], capture_output=True, text=True, check=True).stdout.strip())
         png = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{dur / 2:.2f}", "-i", str(path), "-frames:v", "1",
                               "-f", "image2pipe", "-vcodec", "png", "-"], capture_output=True, check=True).stdout
         img = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
+        if img is not None:
+            k = min(1.0, 900 / max(img.shape[:2]))
+            small = cv2.resize(img, (int(img.shape[1] * k), int(img.shape[0] * k))) if k < 1 else img
+            focus0 = _legacy_focus(cv2.equalizeHist(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)))
     except Exception:  # noqa: BLE001
-        img = None
-    a = analyze_image(path, text_hint, img=img) if img is not None else \
-        {"faces": [], "focus": [0.5, 0.5], "graphic": bool(GRAPHIC_WORDS.search(text_hint)), "score": None}
-    return a
+        pass
+    fx, fy = track_at(a["track"], dur / 2)
+    graphic = a.get("graphic_share", 0) >= 0.5 or bool(GRAPHIC_WORDS.search(text_hint))
+    return {**{k: v for k, v in a.items() if k not in ("mid_faces", "graphic_share")},
+            "faces": [[round(float(v), 4) for v in f[:4]] for f in a.get("mid_faces") or []],
+            "focus": [round(fx, 3), round(fy, 3)], "graphic": graphic, "aspect": round(w / h, 3),
+            "focus0": focus0, "v": VERSION}

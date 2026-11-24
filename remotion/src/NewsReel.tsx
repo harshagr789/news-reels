@@ -12,7 +12,7 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
-import type {Brand, Caption, Segment, Shot, Stat, Timeline} from './types';
+import type {Box, Brand, Caption, Segment, Shot, Stat, Timeline} from './types';
 import {BODY, HEAD} from './fonts';
 import {PlainCaption, PlainEndCard, PlainHeadline, PlainSources, PlainStat, PlainTopBar} from './Plain';
 import {VisualLayer} from './Visuals';
@@ -129,6 +129,9 @@ const ShotLayer: React.FC<{shot: Shot; brand: Brand; first: boolean; punchAmt: n
       </AbsoluteFill>
     );
   }
+  if (shot.px) {
+    return <FramedShot shot={shot} zoom={zoom} p={p} opacity={opacity} />;
+  }
   const src = staticFile(shot.src);
   if (shot.kind === 'video') {
     const startFrom = Math.round((shot.trim || 0) * fps);
@@ -179,6 +182,116 @@ const ShotLayer: React.FC<{shot: Shot; brand: Brand; first: boolean; punchAmt: n
     <AbsoluteFill style={{opacity}}>
       <Img src={src} style={{width: '100%', height: '100%', objectFit: 'cover',
         objectPosition: `${x * 100}% ${py * 100}%`, transform: `scale(${zoom})`, transformOrigin: origin}} />
+    </AbsoluteFill>
+  );
+};
+
+// ------------------------------------------------------------------ exact framing (newsreels/reframe.py)
+type Rect = {x: number; y: number; w: number; h: number};
+const FULL: Rect = {x: 0, y: 0, w: 1080, h: 1920};
+
+const clampAxis = (c: number, lo: number, hi: number, half: number) =>
+  (hi - lo <= 2 * half ? (lo + hi) / 2 : Math.min(hi - half, Math.max(lo + half, c)));
+
+// where the whole source sits inside a cover view: the box fills the view times `zoom`, centred on `cam` but
+// never showing anything outside the box (mirrors view_rect() in newsreels/reframe.py)
+const coverPlace = (px: [number, number], box: Box, v: Rect, cam: [number, number], zoom: number) => {
+  const [w, h] = px;
+  const s = Math.max(v.w / ((box[2] - box[0]) * w), v.h / ((box[3] - box[1]) * h)) * zoom;
+  const hw = v.w / 2 / s / w;
+  const hh = v.h / 2 / s / h;
+  const cx = clampAxis(cam[0], box[0], box[2], hw);
+  const cy = clampAxis(cam[1], box[1], box[3], hh);
+  return {left: v.w / 2 - cx * w * s, top: v.h / 2 - cy * h * s, width: w * s, height: h * s};
+};
+
+const trackAt = (track: [number, number, number][], t: number): [number, number] => {
+  if (!track.length) return [0.5, 0.5];
+  if (t <= track[0][0]) return [track[0][1], track[0][2]];
+  for (let i = 1; i < track.length; i++) {
+    const a = track[i - 1];
+    const b = track[i];
+    if (t <= b[0]) {
+      const k = (t - a[0]) / Math.max(1e-6, b[0] - a[0]);
+      return [a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+    }
+  }
+  const z = track[track.length - 1];
+  return [z[1], z[2]];
+};
+
+const FramedShot: React.FC<{shot: Shot; zoom: number; p: number; opacity: number}> = ({shot, zoom, p, opacity}) => {
+  const frame = useCurrentFrame();
+  const {fps} = useVideoConfig();
+  const px = shot.px as [number, number];
+  const box: Box = shot.box || [0, 0, 1, 1];
+  const src = staticFile(shot.src as string);
+  const video = shot.kind === 'video';
+  const trim = shot.trim || 0;
+  const len = Math.max(15, Math.round(((shot.clipLen || 10) - trim) * fps));
+  const startFrom = Math.round(trim * fps);
+  // the clip's own time now (the track is keyed in source seconds)
+  const srcTime = trim + (shot.loop ? frame % len : frame) / fps;
+  const media = (style: React.CSSProperties, key: string) => {
+    const st: React.CSSProperties = {position: 'absolute', objectFit: 'fill', maxWidth: 'none', ...style};
+    if (!video) return <Img key={key} src={src} style={st} />;
+    const el = <OffthreadVideo key={key} src={src} muted startFrom={startFrom} style={st} />;
+    return shot.loop ? <Loop key={`l${key}`} durationInFrames={len} layout="none">{el}</Loop> : el;
+  };
+  const view = (v: Rect, cam: [number, number], z: number, key: string) => {
+    const pl = coverPlace(px, box, v, cam, z);
+    return (
+      <div key={key} style={{position: 'absolute', left: v.x, top: v.y, width: v.w, height: v.h, overflow: 'hidden'}}>
+        {media(pl, key)}
+      </div>
+    );
+  };
+  if (shot.fit === 'stack' && shot.panels && shot.panels.length >= 2) {
+    const half = 960;
+    return (
+      <AbsoluteFill style={{opacity, backgroundColor: '#0b0d12'}}>
+        {view({x: 0, y: 0, w: 1080, h: half}, shot.panels[0].cam, shot.panels[0].zoom * zoom, 'top')}
+        {view({x: 0, y: half, w: 1080, h: half}, shot.panels[1].cam, shot.panels[1].zoom * zoom, 'bottom')}
+        <div style={{position: 'absolute', left: 0, right: 0, top: half - 3, height: 6, background: '#0b0d12'}} />
+      </AbsoluteFill>
+    );
+  }
+  if (shot.fit === 'contain') {
+    const [vx, vy, vw, vh] = shot.view || [0, 470, 1080, 640];
+    const [w, h] = px;
+    const bw = (box[2] - box[0]) * w;
+    const bh = (box[3] - box[1]) * h;
+    const s = Math.min(vw / bw, vh / bh) * zoom;
+    const W2 = bw * s;
+    const H2 = bh * s;
+    const back = shot.bg
+      ? <AbsoluteFill style={{backgroundColor: shot.bg}} />
+      : (
+        <AbsoluteFill style={{filter: 'blur(40px) brightness(0.5)', transform: 'scale(1.25)'}}>
+          {view(FULL, [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2], 1, 'bg')}
+        </AbsoluteFill>
+      );
+    return (
+      <AbsoluteFill style={{opacity}}>
+        {back}
+        <div style={{position: 'absolute', left: vx + (vw - W2) / 2, top: vy + (vh - H2) / 2, width: W2, height: H2,
+          overflow: 'hidden', borderRadius: video || shot.bg ? 0 : 14,
+          boxShadow: shot.bg ? 'none' : '0 20px 60px rgba(0,0,0,0.6)'}}>
+          {media({left: -box[0] * w * s, top: -box[1] * h * s, width: w * s, height: h * s}, 'fg')}
+        </div>
+      </AbsoluteFill>
+    );
+  }
+  let cam: [number, number] = [0.5, 0.5];
+  if (video && shot.track && shot.track.length) {
+    cam = trackAt(shot.track, srcTime);
+  } else if (shot.cam) {
+    const [a, b] = shot.cam;
+    cam = [a[0] + (b[0] - a[0]) * p, a[1] + (b[1] - a[1]) * p];
+  }
+  return (
+    <AbsoluteFill style={{opacity}}>
+      {view(FULL, cam, zoom, 'main')}
     </AbsoluteFill>
   );
 };

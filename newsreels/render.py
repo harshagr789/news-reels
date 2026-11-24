@@ -164,6 +164,46 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return path
 
 
+def _crop_expr(r: list[float]) -> str:
+    """ffmpeg crop of a source rectangle given as fractions [x0, y0, x1, y1]."""
+    x0, y0 = max(0.0, r[0]), max(0.0, r[1])
+    w, h = min(1.0, r[2]) - x0, min(1.0, r[3]) - y0
+    return f"crop=trunc(iw*{w:.5f}/2)*2:trunc(ih*{h:.5f}/2)*2:iw*{x0:.5f}:ih*{y0:.5f}"
+
+
+def _framed_vf(sh: dict, dur: float, n: int, fps: int, W: int, H: int) -> str:
+    """Filter for a shot with exact framing (px/box, see newsreels/reframe.py). An approximation of the Remotion
+    picture: clips hold the average position of their track, photos keep their camera's start and zoom in."""
+    from .reframe import track_at, view_rect
+    px, box = sh["px"], sh.get("box") or [0, 0, 1, 1]
+    z0, z1 = (sh.get("zoom") or [1.0, 1.0])[:2]
+    video = sh["kind"] == "video"
+    tail = f"fps={fps}" if video else f"zoompan=z='1+({z1 / z0:.4f}-1)*on/{n}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d={n}:s={W}x{H}:fps={fps}"
+    if sh.get("fit") == "stack":
+        a, b = sh["panels"][:2]
+        ra = view_rect(px, box, a["cam"], a["zoom"], W, H // 2)
+        rb = view_rect(px, box, b["cam"], b["zoom"], W, H // 2)
+        return (f"split[a][b];[a]{_crop_expr(ra)},scale={W}:{H // 2},setsar=1[t];[b]{_crop_expr(rb)},scale={W}:{H // 2},"
+                f"setsar=1[u];[t][u]vstack,fps={fps}")
+    if sh.get("fit") == "contain":
+        vx, vy, vw, vh = sh.get("view") or [0, 470, W, 640]
+        bg = (f"[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},drawbox=x=0:y=0:w=iw:h=ih:"
+              f"color=0x{sh['bg'].lstrip('#')}:t=fill[bg]" if sh.get("bg") else
+              f"[a]{_crop_expr(box)},scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur=30:5,"
+              f"eq=brightness=-0.25[bg]")
+        return (f"split[a][b];{bg};[b]{_crop_expr(box)},scale={vw}:{vh}:force_original_aspect_ratio=decrease[fg];"
+                f"[bg][fg]overlay={vx}+({vw}-w)/2:{vy}+({vh}-h)/2,setsar=1,"
+                + (f"fps={fps}" if video else f"scale={W}:{H},{tail}"))
+    if video and sh.get("track"):
+        t0, t1 = sh["track"][0][0], sh["track"][-1][0]
+        pts = [track_at(sh["track"], t0 + (t1 - t0) * k / 10) for k in range(11)]
+        cam = [sum(x for x, _ in pts) / 11, sum(y for _, y in pts) / 11]
+    else:
+        cam = (sh.get("cam") or [[0.5, 0.5]])[0]
+    r = view_rect(px, box, cam, z0)
+    return f"{_crop_expr(r)},scale={W}:{H},setsar=1," + tail
+
+
 def _shot_video(story: Story, sh: dict, dur: float, out: Path, fps: int, W: int, H: int) -> None:
     n = max(1, round(dur * fps))
     enc = ["-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-r", str(fps), "-an"]
@@ -174,6 +214,10 @@ def _shot_video(story: Story, sh: dict, dur: float, out: Path, fps: int, W: int,
     if sh["kind"] == "card" or not sh.get("src"):
         cmd = ["-f", "lavfi", "-i", f"color=c=0x141a2e:s={W}x{H}:d={dur:.3f}:r={fps}"]
         vf = "vignette=PI/4"
+    elif sh.get("px"):
+        cmd = (["-stream_loop", "-1", "-ss", f"{sh.get('trim', 0):.2f}"] if sh["kind"] == "video" else []) + \
+            ["-i", str(story.p(sh["src"]))]
+        vf = _framed_vf(sh, dur, n, fps, W, H)
     elif sh["kind"] == "video":
         cmd = ["-stream_loop", "-1", "-ss", f"{sh.get('trim', 0):.2f}", "-i", str(story.p(sh["src"]))]
         if sh.get("fit") == "contain":

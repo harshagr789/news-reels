@@ -125,3 +125,16 @@ def test_small_sources_are_not_blown_up_and_clips_are_framed_on_their_subject():
     assert v["kind"] == "video" and v["fit"] == "cover" and v["pos"][0] > 0.8   # crop follows the subject
     assert timeline._variant({**clip, "graphic": True}, 0, 0, 2.0, 1)["fit"] == "contain"
     assert timeline._variant({**clip, "px": [320, 240], "aspect": 4 / 3}, 0, 0, 2.0, 1)["fit"] == "contain"
+
+
+def test_clip_shots_skip_the_seconds_the_media_checker_flags():
+    clip = {"kind": "clip", "path": "b.mp4", "duration": 8, "check": {
+        "note": "Leaders jointly wave green flag; avoid split-screen train montage at 6-7 seconds."}}
+    assert timeline.avoid_ranges(clip) == [[6.0, 7.5]]
+    late = timeline._variant(clip, 1, 0, 3.0, 2)        # would start at 4 s and run into the montage
+    assert late["trim"] + 3.0 <= 6.0 and not late["loop"]
+    studio = {**clip, "check": {"note": "Curved display alternates with studio presenter at 0:00, 0:05-0:06 and 0:08."}}
+    assert timeline.avoid_ranges(studio) == [[5.0, 6.5], [0.0, 1.0], [7.7, 8.0]]
+    assert timeline._variant(studio, 0, 0, 3.0, 1)["trim"] == 1.0
+    plain = {**clip, "check": {"note": "BSE bull and signage; 2024 archive context."}}
+    assert timeline.avoid_ranges(plain) == [] and timeline._variant(plain, 1, 0, 3.0, 2)["trim"] == 4.0
