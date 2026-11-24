@@ -179,6 +179,59 @@ def speech_spans(ws: list[dict], gap: float = 0.35) -> list[list[float]]:
     return [[round(a, 3), round(b, 3)] for a, b in spans]
 
 
+# ------------------------------------------------------------------ say/show: word-anchored visuals
+def _tok(t: str) -> str:
+    return re.sub(r"[^\w]+", "", str(t).lower())
+
+
+def anchor_time(ws: list[dict], seg: int, anchor: str | None, default: float) -> float:
+    """When the narration says `anchor` (a word or phrase), searching this segment first, then the whole
+    script. Falls back to `default` when the phrase isn't spoken."""
+    want = [_tok(x) for x in str(anchor or "").split() if _tok(x)]
+    if not want:
+        return default
+    for pool in ([w for w in ws if w["seg"] == seg], ws):
+        toks = [_tok(w["text"]) for w in pool]
+        for i in range(len(pool) - len(want) + 1):
+            if all(toks[i + j] == want[j] or toks[i + j].rstrip("s") == want[j].rstrip("s") for j in range(len(want))):
+                return float(pool[i]["start"])
+    return default
+
+
+def resolve_visuals(script: dict, ws: list[dict], seg_bounds: list[tuple[float, float]], narration_end: float) -> list[dict]:
+    """Script `visuals` (per segment) -> timed overlays. Each visual appears when its anchor is spoken and stays
+    until the next visual starts (or its segment ends, at least 2 s); items inside it appear on their own anchors."""
+    out = []
+    for i, g in enumerate(script["segments"]):
+        s0, s1 = seg_bounds[i]
+        for v in g.get("visuals") or []:
+            at = max(s0, anchor_time(ws, i, v.get("anchor"), s0) - 0.15)
+            items = []
+            for k, it in enumerate(v.get("items") or []):
+                t = anchor_time(ws, i, it.get("anchor"), at + 0.35 * k) - 0.1
+                items.append({**{x: y for x, y in it.items() if x != "anchor"}, "at": round(max(at, t), 3)})
+            out.append({"type": v.get("type", "list"), "title": v.get("title", ""), "text": v.get("text", ""),
+                        "items": items, "start": round(at, 3), "seg": i, "segEnd": round(s1, 3)})
+    out.sort(key=lambda x: x["start"])
+    for j, v in enumerate(out):
+        nxt = out[j + 1]["start"] if j + 1 < len(out) else narration_end
+        v["end"] = round(min(narration_end, max(min(nxt, max(v["segEnd"], v["start"] + 2.0)), v["start"] + 1.2)), 3)
+        v.pop("segEnd")
+    return out
+
+
+def cue_bounds(g: dict, i: int, ws: list[dict], start: float, end: float) -> list[tuple[str, float, float]] | None:
+    """`cues` [{"media": "m04", "anchor": "iPhone"}] -> (media, from, to): cut to each item when it is named."""
+    cues = g.get("cues")
+    if not cues:
+        return None
+    times = [(c["media"], start if j == 0 else min(end - 0.6, max(start + 0.6, anchor_time(ws, i, c.get("anchor"), start) - 0.1)))
+             for j, c in enumerate(cues)]
+    times.sort(key=lambda x: x[1])
+    return [(m, t, times[j + 1][1] if j + 1 < len(times) else end) for j, (m, t) in enumerate(times) if
+            (times[j + 1][1] if j + 1 < len(times) else end) - t > 0.3]
+
+
 def build_timeline(story: Story) -> dict:
     s = load_settings()
     fps = int(s.get("render.fps", 30))
@@ -205,17 +258,24 @@ def build_timeline(story: Story) -> dict:
         end = seg_starts[i + 1] if i + 1 < len(seg_starts) else narration_end + 0.2
         ids = g.get("media") if isinstance(g.get("media"), list) else [g.get("media")]
         ids = [x for x in ids if x] or ["card"]
-        k = max(len(ids), math.ceil(max(end - start, 0.1) / max_shot))
-        cands = [c["start"] for c in captions if start + 0.5 < c["start"] < end - 0.5]
-        bounds = [start] + _cuts(start, end, k, cands, max_len=max_shot) + [end]
-        owner = [ids[min(len(ids) - 1, j * len(ids) // k)] for j in range(k)]  # contiguous blocks per id
-        for j in range(k):
-            mid = owner[j]
-            sh = _variant(media.get(mid) if mid != "card" else None, owner[:j].count(mid), len(shots),
-                          bounds[j + 1] - bounds[j], owner.count(mid))
+        cue_blocks = cue_bounds(g, i, ws, start, end)
+        if cue_blocks:  # say/show scripts: cut to each item when the narration names it
+            plan = []
+            for mid, b0, b1 in cue_blocks:
+                n = max(1, math.ceil((b1 - b0) / max_shot))
+                plan += [(mid, b0 + (b1 - b0) * j / n, b0 + (b1 - b0) * (j + 1) / n, j, n) for j in range(n)]
+        else:
+            k = max(len(ids), math.ceil(max(end - start, 0.1) / max_shot))
+            cands = [c["start"] for c in captions if start + 0.5 < c["start"] < end - 0.5]
+            bounds = [start] + _cuts(start, end, k, cands, max_len=max_shot) + [end]
+            owner = [ids[min(len(ids) - 1, j * len(ids) // k)] for j in range(k)]  # contiguous blocks per id
+            plan = [(owner[j], bounds[j], bounds[j + 1], owner[:j].count(owner[j]), owner.count(owner[j]))
+                    for j in range(k)]
+        for j, (mid, b0, b1, v, block) in enumerate(plan):
+            sh = _variant(media.get(mid) if mid != "card" else None, v, len(shots), b1 - b0, block)
             if sh.get("fit") == "contain" and isinstance(g.get("stat"), dict):
                 sh["compact"] = True  # keep the whole chart above the stat card
-            sh.update({"start": round(bounds[j], 3), "end": round(bounds[j + 1], 3), "seg": i, "media": mid,
+            sh.update({"start": round(b0, 3), "end": round(b1, 3), "seg": i, "media": mid,
                        "transition": "fade" if j == 0 and i > 0 else ("cut" if j else "none")})
             for z in sh.pop("faceWarnings", []):
                 warnings.append(f"segment {i + 1} shot {j + 1} ({mid}): a face may sit under the {z}")
@@ -223,13 +283,15 @@ def build_timeline(story: Story) -> dict:
         seg = {"role": g["role"], "start": round(start, 3), "end": round(end, 3),
                "onscreen": g.get("onscreen", "").replace('"', "").replace("\u201c", "").replace("\u201d", ""),
                "text": g["text"]}
-        seg["onscreenPlain"] = plain_case(seg["onscreen"], " ".join(x["text"] for x in script["segments"]))
+        seg["onscreenPlain"] = g.get("onscreen_plain") or plain_case(seg["onscreen"], " ".join(x["text"] for x in script["segments"]))
         if isinstance(g.get("stat"), dict):
             seg["stat"] = {"value": str(g["stat"].get("value", "")), "label": str(g["stat"].get("label", "")),
                            "direction": g["stat"].get("direction", "none"),
                            "at": round(min(end - 0.8, start + 0.35), 3)}
         segments.append(seg)
     shots[-1]["end"] = round(total, 3)  # the last shot runs on under the closing card
+    seg_bounds = [(sg["start"], sg["end"]) for sg in segments]
+    visuals = resolve_visuals(script, ws, seg_bounds, narration_end)
 
     themes = s.get("brand.themes", {}) or {}
     th = themes.get(theme) if isinstance(themes.get(theme), dict) else {}
@@ -264,7 +326,7 @@ def build_timeline(story: Story) -> dict:
             th.get("label") or str(run.get("area", "")))[:24],
         "badge": "JUST IN" if _fresh(story, float(s.get("render.fresh_hours", 6))) else "",
         "title": script.get("title") or dossier.get("headline", ""),
-        "audio": voice["audio"], "segments": segments, "shots": shots, "captions": captions,
+        "audio": voice["audio"], "segments": segments, "shots": shots, "captions": captions, "visuals": visuals,
         "speech": speech_spans(ws),
         "music": ({"src": audio["music"]["src"], "label": audio["music"]["label"],
                    "volume": float(s.get("audio.music_volume", 0.16)), "duck": float(s.get("audio.music_duck", 0.06))}
