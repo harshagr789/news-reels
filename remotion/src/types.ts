@@ -1,3 +1,21 @@
+/** Box in source coordinates: [x0, y0, x1, y1] as fractions of the source frame. */
+export type Box = [number, number, number, number];
+
+/** One stack panel (1080x960, top then bottom): camera centre (source fractions) and zoom over the cover scale. */
+export type Panel = {cam: [number, number]; zoom: number};
+
+/**
+ * Framing (newsreels/reframe.py, timeline.py). Shots with `px` use exact framing; older timelines fall back to
+ * pos/origin/panX (CSS object-position + transform-origin).
+ * - px: source size [w, h]; box: usable picture (letterbox, tickers, flat borders outside it, never shown).
+ * - cover: `cam` [[x, y] at start, [x, y] at end] for photos, or `track` [[t, x, y], ...] for clips: the centre
+ *   of the view in source fractions; t is source time (trim + elapsed, wrapping when the clip loops). The view
+ *   is the box scaled to fill 1080x1920 times `zoom` (interpolated start -> end), its centre clamped so the view
+ *   never leaves the box.
+ * - contain: the whole box fitted in `view` [x, y, w, h] (output pixels) over a blurred copy, or over the flat
+ *   colour `bg` (product shots).
+ * - stack: two cover views of 1080x960 (top/bottom), one per entry of `panels`.
+ */
 export type Shot = {
   kind: 'image' | 'video' | 'card';
   src: string | null;
@@ -7,7 +25,7 @@ export type Shot = {
   seg: number;
   media?: string;
   transition: 'none' | 'cut' | 'fade';
-  fit?: 'cover' | 'contain';
+  fit?: 'cover' | 'contain' | 'stack';
   pos?: [number, number];
   origin?: [number, number];
   zoom?: [number, number];
@@ -18,6 +36,13 @@ export type Shot = {
   style?: string;
   graphic?: boolean;
   compact?: boolean;
+  px?: [number, number];
+  box?: Box;
+  cam?: [[number, number], [number, number]];
+  track?: [number, number, number][];
+  view?: [number, number, number, number];
+  bg?: string;
+  panels?: Panel[];
 };
 
 export type Stat = {value: string; label: string; direction: 'up' | 'down' | 'none'; at: number};

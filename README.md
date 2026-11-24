@@ -69,8 +69,11 @@ python -m newsreels bench (Get-ChildItem runs -Directory -Filter '2026-*').FullN
 ```
 
 It reports, per reel and on average: video share of runtime, reels with no video, distinct visuals, the most
-used item's share, text-card share, back-to-back repeats of one photo, faces cut by the crop, reels enlarged past
-2.5x, and weak openings (card or screenshot).
+used item's share, text-card share, whole-frame (`contain`) and split-screen (`stack`) share, back-to-back
+repeats of one photo, faces cut by the crop (photos and clips; `faces_cut_p0` = the same faces under the old
+static framing), the share of clip moments whose subject (a face or the moving thing) leaves the crop
+(`subject_lost`, and `subject_lost_p0` for the old framing), reels enlarged past 2.5x, and weak openings (card
+or screenshot). `--bench-dir` sets where `--save`/`--compare` results live (default `runs\_bench`).
 
 ## Run folder
 
@@ -156,10 +159,21 @@ and the **news-pipeline feeds**. Choose engines in `search.engines`.
   boundaries. A segment's media list (1-3 items from the scriptwriter) is spread over its shots; repeated
   shots of one item get different framing: a slow push-in, a punch-in on the subject, a pan, or a later
   part of the clip. Hard cuts land with a small punch; segment changes cross-fade.
-- **Framing:** photos fill the 9:16 frame, cropped around faces (OpenCV) or the most detailed area, instead of
-  a band on a blurred backdrop. Screenshots, charts and panoramas (`graphic`) are shown whole on a blurred
-  backdrop and may not open a reel. Faces likely to sit under the headline/captions are listed in the
-  timeline `warnings` and the QC file.
+- **Framing** (`newsreels/reframe.py`, analysed once per item into `media/analysis.json`): faces come from
+  OpenCV's YuNet detector. A photo is framed on its main face, or on every face of similar size when they fit
+  one 9:16 crop together (never on the gap between two people); the camera move (push, punch-in, pan) is
+  chosen so those faces stay fully inside from the first frame to the last. Two big faces too far apart
+  become a split screen (`stack`, top/bottom panels; `render.stack: false` shows the whole frame instead);
+  groups, screenshots, charts and panoramas (`graphic`) are shown whole, full width, on a blurred backdrop
+  and may not open a reel. A product on a flat (white) background is not a graphic: its border is trimmed
+  and it is shown large on that colour. Landscape clips get a moving crop: per camera shot it follows the
+  speaker (mouth motion picks them in a two-shot), or - without faces - whatever moves against the camera's
+  own motion and the most detail (burned-in timing towers and logos, which stand still, are ignored), held
+  steady and jumping only at cuts. Letterbox bars and persistent tickers/caption bars are cropped off when
+  the picture stays sharp enough (`render.max_upscale`); other outlets' logos are never blurred. A clip shot
+  starts away from seconds the media checker flags (`avoid` ranges, or times its note names next to avoid /
+  split-screen / presenter). Faces likely
+  to sit under the headline/captions are listed in the timeline `warnings` and the QC file.
 - **Hook:** the hook headline is on screen from the very first frame. "JUST IN" appears only when the
   newest source is under `render.fresh_hours` (6) old.
 - **Data cards:** a segment can carry a `stat` (value, label, up/down): an animated count-up card.
