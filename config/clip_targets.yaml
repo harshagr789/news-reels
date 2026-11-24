@@ -5,6 +5,10 @@
 #   name:      who the reel is about (passed to the clip editor and to whisper for spelling)
 #   channels:  official YouTube channel URLs (the newest uploads are scanned)
 #   match:     optional: only videos whose title contains one of these words (a person on a company channel)
+#   channel_names: optional: the channel's display name when it differs from the handle ("All-In Podcast")
+#   rights:    optional: official (default; the person's/company's/show's own channel), licensed, or newsroom
+#              (another outlet's journalism, e.g. 60 Minutes: skipped by the picker, credited NOT VERIFIED)
+#   region:    optional: e.g. india - `clip scan|auto --region india` uses only those targets
 #
 # A video is credited to the FIRST target that accepts it, so people (with `match`) come before their company.
 
@@ -41,6 +45,10 @@ targets:
     channels: [https://www.youtube.com/@SpaceX]
   - name: Tesla
     channels: [https://www.youtube.com/@tesla]
+  - name: Microsoft
+    channels: [https://www.youtube.com/@Microsoft]
+  - name: Google
+    channels: [https://www.youtube.com/@Google]
   # long-form interviews and talks with famous founders/CEOs (the shows' own channels; the clip editor names the
   # speaker). Company channels mostly post short promos, so these supply most of the speaking clips.
   - name: Y Combinator
@@ -53,5 +61,120 @@ targets:
     channels: [https://www.youtube.com/@lexfridman]
   - name: Dwarkesh Podcast
     channels: [https://www.youtube.com/@DwarkeshPatel]
+  - name: All-In Podcast
+    channels: [https://www.youtube.com/@allin]
+    channel_names: [All-In Podcast]
   - name: Stripe
     channels: [https://www.youtube.com/@StripeDev]
+  - name: No Priors
+    channels: [https://www.youtube.com/@NoPriorsPodcast]
+  - name: 20VC
+    channels: [https://www.youtube.com/@20VC]
+  - name: Stanford GSB
+    channels: [https://www.youtube.com/@stanfordgsb]
+  - name: TED
+    channels: [https://www.youtube.com/@TED]
+  # broad-audience shows: well-known guests and everyday stakes (money, health, work, tech you use). The clip
+  # picker agent decides which uploads are worth a reel; these widen the pool beyond tech-insider podcasts.
+  - name: The Diary Of A CEO
+    channels: [https://www.youtube.com/@TheDiaryOfACEO]
+  - name: The Joe Rogan Experience
+    channels: [https://www.youtube.com/@joerogan]
+    channel_names: [PowerfulJRE]
+  - name: 60 Minutes
+    channels: [https://www.youtube.com/@60minutes]
+    rights: newsroom   # CBS's own reporting: the picker skips it and credits say NOT VERIFIED unless licensed
+  - name: Big Think
+    channels: [https://www.youtube.com/@bigthink]
+  - name: Marques Brownlee
+    channels: [https://www.youtube.com/@mkbhd]
+  - name: Huberman Lab
+    channels: [https://www.youtube.com/@hubermanlab]
+  - name: Colin and Samir
+    channels: [https://www.youtube.com/@colinandsamir]
+
+  # ---------------------------------------------------------------- India (clip auto --region india)
+  # Official channels of leaders, parliament and government, founders/podcasters and teams. Much of this is in
+  # Hindi or Hinglish: the subtitles are translated to English (clip-translator). Party channels are partisan:
+  # the picker and editor attribute their claims and keep reels balanced.
+  - name: Narendra Modi
+    channels: [https://www.youtube.com/@narendramodi]
+    region: india
+  - name: PIB India
+    channels: [https://www.youtube.com/@PIBIndia]
+    region: india
+  - name: Sansad TV
+    channels: [https://www.youtube.com/@SansadTV]
+    region: india
+  - name: Ministry of External Affairs
+    channels: [https://www.youtube.com/@MEAIndia]
+    region: india
+  - name: Rahul Gandhi
+    channels: [https://www.youtube.com/@RahulGandhi]
+    region: india
+  - name: Indian National Congress
+    channels: [https://www.youtube.com/@IndianNationalCongress]
+    region: india
+  - name: BJP
+    channels: [https://www.youtube.com/@bjp]
+    region: india
+  - name: Aam Aadmi Party
+    channels: [https://www.youtube.com/@AamAadmiParty]
+    region: india
+  - name: Shashi Tharoor
+    channels: [https://www.youtube.com/@ShashiTharoorOfficial]
+    region: india
+  - name: Nikhil Kamath
+    channels: [https://www.youtube.com/@nikhil.kamath]
+    region: india
+  - name: Raj Shamani
+    channels: [https://www.youtube.com/@rajshamani]
+    region: india
+  - name: Ankur Warikoo
+    channels: [https://www.youtube.com/@warikoo]
+    region: india
+  - name: Shark Tank India
+    channels: [https://www.youtube.com/@SharkTankIndia]
+    region: india
+  - name: The Neon Show
+    channels: [https://www.youtube.com/@TheNeonShow]
+    region: india
+  - name: Think School
+    channels: [https://www.youtube.com/@ThinkSchool]
+    region: india
+  - name: YourStory
+    channels: [https://www.youtube.com/@YourStoryTV]
+    region: india
+  - name: Varun Mayya
+    channels: [https://www.youtube.com/@VarunMayya]
+    region: india
+  - name: Inc42
+    channels: [https://www.youtube.com/@inc42]
+    region: india
+  - name: Dhruv Rathee
+    channels: [https://www.youtube.com/@DhruvRathee]
+    region: india
+  - name: Mumbai Indians
+    channels: [https://www.youtube.com/@mumbaiindians]
+    region: india
+  - name: Chennai Super Kings
+    channels: [https://www.youtube.com/@chennaiipl]
+    region: india
+  - name: Rajasthan Royals
+    channels: [https://www.youtube.com/@rajasthanroyals]
+    region: india
+  - name: Indian Super League
+    channels: [https://www.youtube.com/@IndianSuperLeague]
+    region: india
+  - name: Pro Kabaddi
+    channels: [https://www.youtube.com/@ProKabaddi]
+    region: india
+  - name: R Ashwin
+    channels: [https://www.youtube.com/@ashwinravi99]
+    region: india
+  - name: Aakash Chopra
+    channels: [https://www.youtube.com/@CricketAakash]
+    region: india
+  - name: Ranveer Allahbadia
+    channels: [https://www.youtube.com/@RanveerAllahbadia]
+    region: india

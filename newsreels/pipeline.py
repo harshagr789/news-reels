@@ -54,6 +54,24 @@ def agent_allow(*writes: Path) -> list[str]:
     return ["shell(nr:*)"] + [f"write({w})" for w in writes]
 
 
+def _recent_reels_note(days: int = 7) -> str:
+    """Stories exported in the last `days` days (first caption line), so the scout doesn't make them again."""
+    from datetime import date, timedelta
+    root = load_settings().path("exports")
+    cut = (date.today() - timedelta(days=days)).isoformat()
+    seen = []
+    for d in sorted(root.glob("*/????-??-??_*"), key=lambda p: p.name, reverse=True):
+        if d.parent.name == "clips" or d.name[:10] < cut or not (d / "caption.txt").exists():
+            continue
+        first = (d / "caption.txt").read_text(encoding="utf-8").strip().splitlines()[:1]
+        if first:
+            seen.append(f"{d.name[:10]}: {first[0][:140]}")
+    if not seen:
+        return ""
+    return ("Reels already made in the last week - do not pick these stories again unless there is a clearly new "
+            "development (then say what is new):\n- " + "\n- ".join(seen[:60]) + "\n")
+
+
 # ------------------------------------------------------------------ step 1a: scout
 def scout(run_dir: Path, log: Logger, force: bool = False) -> list[Story]:
     s = load_settings()
@@ -90,6 +108,7 @@ def scout(run_dir: Path, log: Logger, force: bool = False) -> list[Story]:
 
     prompt = (skill_text("news-scout") + f"\n\n---\nAREA: {run['area']}\nTIME WINDOW: last {run['since']}\n"
               f"Pick {need + reserves} stories, best first (the first {need} become reels, the rest are reserves).\n"
+              + _recent_reels_note() +
               "Your working folder is the run folder (it contains _scout/).")
     env = {"NEWSREELS_RUN": run_dir, "NEWSREELS_NEED": need}
     allow = agent_allow(stories_file)

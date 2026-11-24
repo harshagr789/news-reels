@@ -11,6 +11,14 @@ const CAPTION_TOP = 1190;
 const HEADLINE_BOTTOM = 470;
 const HEADLINE_TOP = 420;
 const TAG_TOP = 250;
+const HEAD_SUB_H = 136; // two lines of the in-headline subtitle
+
+// The headline sits above the picture when the first scene shows the whole frame.
+const headlineContain = (t: ClipTimeline) => {
+  const first = (t.scenes || []).find(([a, b]) => 0 >= a && 0 < b);
+  return (first ? first[2] : t.layout) === 'contain' && t.layout !== 'fill';
+};
+const headlineInBlock = (t: ClipTimeline) => !headlineContain(t) && t.headline.position === 'bottom';
 
 export function cxAt(track: [number, number][], t: number): number {
   if (!track.length) return 0.5;
@@ -68,9 +76,8 @@ const Headline: React.FC<{t: ClipTimeline}> = ({t}) => {
   const k = interpolate(frame, [endF - 8, endF], [1, 0], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'});
   const n = t.headline.text.length;
   const size = n > 95 ? 68 : n > 72 ? 74 : 82;
-  const first = (t.scenes || []).find(([a, b]) => 0 >= a && 0 < b);
-  const contain = (first ? first[2] : t.layout) === 'contain' && t.layout !== 'fill';
-  const bottom = !contain && t.headline.position === 'bottom';
+  const contain = headlineContain(t);
+  const bottom = headlineInBlock(t);
   const pos: React.CSSProperties = contain
     ? {bottom: t.height - containBox(t).top + 44}
     : bottom ? {bottom: HEADLINE_BOTTOM} : {top: HEADLINE_TOP};
@@ -78,6 +85,11 @@ const Headline: React.FC<{t: ClipTimeline}> = ({t}) => {
     ? 'linear-gradient(180deg, rgba(0,0,0,0) 38%, rgba(0,0,0,0.6) 72%, rgba(0,0,0,0.45) 100%)'
     : 'linear-gradient(180deg, rgba(0,0,0,0.62) 6%, rgba(0,0,0,0.4) 34%, rgba(0,0,0,0) 56%)';
   const tagTop = contain ? containBox(t).bottom + 28 : TAG_TOP;
+  // a bottom headline sits where the subtitles go: subtitles spoken under it (a translated opening line) are
+  // shown in the headline block, in a box of fixed height so the headline doesn't jump
+  const sec = frame / fps;
+  const head = bottom ? t.captions.filter((c) => c.start < t.headline.end) : [];
+  const cur = head.find((c) => sec >= c.start && sec < Math.min(c.end, t.headline.end));
   return (
     <AbsoluteFill style={{opacity: k}}>
       {contain ? null : <AbsoluteFill style={{background: shade}} />}
@@ -88,6 +100,15 @@ const Headline: React.FC<{t: ClipTimeline}> = ({t}) => {
         ) : null}
         <div style={{fontFamily: SERIF, fontWeight: 500, fontSize: size, lineHeight: 1.08, letterSpacing: -0.6,
           color: 'white', textShadow: SHADOW, textWrap: 'pretty'} as React.CSSProperties}>{t.headline.text}</div>
+        {head.length ? (
+          <div style={{height: HEAD_SUB_H, marginTop: 26}}>
+            {cur ? (
+              <span style={{fontFamily: SANS, fontWeight: 500, fontSize: 44, lineHeight: 1.5, color: 'white',
+                background: 'rgba(0,0,0,0.62)', padding: '5px 14px', boxDecorationBreak: 'clone',
+                WebkitBoxDecorationBreak: 'clone'} as React.CSSProperties}>{cur.text}</span>
+            ) : null}
+          </div>
+        ) : null}
       </div>
       {t.tag.length ? (
         <div style={{position: 'absolute', top: tagTop, right: SIDE, textAlign: 'right', fontFamily: SERIF,
@@ -107,6 +128,31 @@ const Credit: React.FC<{t: ClipTimeline}> = ({t}) => {
     <AbsoluteFill>
       <div style={{position: 'absolute', top, right: SIDE, opacity: k, fontFamily: SANS, fontWeight: 500,
         fontSize: 24, color: 'white', textShadow: SHADOW}}>{t.credit}</div>
+    </AbsoluteFill>
+  );
+};
+
+// A dark band over a source pop-up or banner at the picture's edge (fades in and out over 4 frames).
+const Mask: React.FC<{t: ClipTimeline; edge: 'top' | 'bottom'; share: number; at: number}> = ({t, edge, share, at}) => {
+  const frame = useCurrentFrame();
+  const {durationInFrames} = useVideoConfig();
+  const k = interpolate(frame, [0, 4, durationInFrames - 4, durationInFrames], [0, 1, 1, 0],
+    {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'});
+  const scene = (t.scenes || []).find(([a, b]) => at >= a && at < b);
+  const contain = (t.layout === 'fill' ? 'fill' : scene ? scene[2] : t.layout) === 'contain';
+  const box = contain ? containBox(t) : {top: 0, bottom: t.height, h: t.height};
+  const h = Math.round(box.h * share);
+  const top = edge === 'top' ? box.top : box.bottom - h;
+  // a heavy blur, darkened, so the pop-up's text and edges vanish but the picture's colours stay; it fades in
+  // at the inner edge
+  const fade = edge === 'top' ? 'linear-gradient(0deg, transparent 0%, #000 14%)'
+    : 'linear-gradient(180deg, transparent 0%, #000 14%)';
+  return (
+    <AbsoluteFill>
+      <div style={{position: 'absolute', left: 0, right: 0, top, height: h, opacity: k,
+        background: 'rgba(0,0,0,0.72)',
+        backdropFilter: 'blur(40px) brightness(0.5)', WebkitBackdropFilter: 'blur(40px) brightness(0.5)',
+        maskImage: fade, WebkitMaskImage: fade} as React.CSSProperties} />
     </AbsoluteFill>
   );
 };
@@ -140,6 +186,15 @@ export const ClipReel: React.FC<ClipTimeline> = (t) => {
     <AbsoluteFill style={{backgroundColor: '#000'}}>
       <Audio src={staticFile(t.video.src)} />
       <Footage t={t} />
+      {(t.masks || []).map((k, i) => {
+        const from = f(k.from);
+        const dur = Math.min(t.durationInFrames, f(k.to)) - from;
+        return dur > 0 ? (
+          <Sequence key={`m${i}`} from={from} durationInFrames={dur} layout="absolute-fill">
+            <Mask t={t} edge={k.edge} share={k.share} at={k.from} />
+          </Sequence>
+        ) : null;
+      })}
       <Sequence from={0} durationInFrames={Math.max(1, headEnd)} layout="absolute-fill">
         <Headline t={t} />
       </Sequence>
@@ -149,11 +204,13 @@ export const ClipReel: React.FC<ClipTimeline> = (t) => {
         </Sequence>
       ) : null}
       {t.captions.map((c, i) => {
-        const from = f(c.start);
+        // under a bottom headline the subtitle is in the headline block until the headline goes
+        const start = headlineInBlock(t) ? Math.max(c.start, t.headline.end) : c.start;
+        const from = f(start);
         const dur = Math.min(t.durationInFrames, f(c.end)) - from;
         return dur > 0 ? (
           <Sequence key={i} from={from} durationInFrames={dur} layout="absolute-fill">
-            <Subtitle c={c} top={capTop((c.start + c.end) / 2)} />
+            <Subtitle c={c} top={capTop((start + c.end) / 2)} />
           </Sequence>
         ) : null;
       })}

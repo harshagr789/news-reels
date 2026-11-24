@@ -40,8 +40,9 @@ def agent_env(extra: dict | None = None) -> dict:
 
 def run_agent(prompt: str, *, cwd: Path, log: Path, allow: list[str], add_dirs: list[Path] = (),
               timeout_min: float = 20, env: dict | None = None, resume: str | None = None,
-              name: str = "agent") -> AgentResult:
-    """Start `copilot -p` (or resume a session with a follow-up prompt) and stream its output to `log`."""
+              name: str = "agent", model: str | None = None, effort: str | None = None) -> AgentResult:
+    """Start `copilot -p` (or resume a session with a follow-up prompt) and stream its output to `log`.
+    `model`/`effort` override agents.model for this call (e.g. the clip agents use a stronger model)."""
     s = load_settings()
     exe = shutil.which(s.get("agents.cli", "copilot"))
     if not exe:
@@ -53,8 +54,10 @@ def run_agent(prompt: str, *, cwd: Path, log: Path, allow: list[str], add_dirs: 
         cmd += ["--allow-tool", rule]
     for d in add_dirs:
         cmd += ["--add-dir", str(d)]
-    if s.get("agents.model"):
-        cmd += ["--model", s.get("agents.model")]
+    if model or s.get("agents.model"):
+        cmd += ["--model", model or s.get("agents.model")]
+    if effort:
+        cmd += ["--reasoning-effort", effort]
 
     log.parent.mkdir(parents=True, exist_ok=True)
     start = time.monotonic()

@@ -17,4 +17,6 @@ export type ClipTimeline = {
   tag: string[]; // top-right lines shown with the headline, e.g. ["NVIDIA via YouTube", "Nov. 14, 2026"]
   credit: string; // small credit after the headline ('' = none)
   captions: ClipCaption[];
+  // source pop-ups/banners covered by a dark band at the picture's edge, in reel seconds; optional
+  masks?: {from: number; to: number; edge: 'top' | 'bottom'; share: number}[];
 };

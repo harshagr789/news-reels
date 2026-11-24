@@ -15,3 +15,6 @@ config/pronunciations.learned.yaml
 # Kokoro voice model (download, see assets/tts/kokoro/README.md)
 assets/tts/kokoro/*.onnx
 assets/tts/kokoro/*.bin
+
+# YuNet face detector for clip framing (downloaded on first use, see newsreels/clips.py)
+models/

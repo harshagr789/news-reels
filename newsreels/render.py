@@ -213,10 +213,12 @@ def render_ffmpeg(story: Story) -> Path:
     write_ass(tl, work / "reel.ass")
     acc = tl["brand"].get("accent", "#FFD400").lstrip("#")
     nar = tl.get("narrationEnd", tl["duration"])
-    vf = (f"drawbox=x=0:y=0:w='iw*t/{tl['duration']:.3f}':h=10:color=0x{acc}@1:t=fill,"
-          f"drawbox=x=0:y=0:w=iw:h=ih:color=black@0.75:t=fill:enable='gte(t,{nar:.2f})',ass=reel.ass")
+    # progress bar: a strip of the accent colour sliding in (drawbox can't use the time: its `t` is thickness)
+    vchain = (f"color=c=0x{acc}:s={W}x10:r={fps}[bar];"
+              f"[0:v][bar]overlay=x='-w+w*t/{tl['duration']:.3f}':y=0:shortest=1:eval=frame,"
+              f"drawbox=x=0:y=0:w=iw:h=ih:color=black@0.75:t=fill:enable='gte(t,{nar:.2f})',ass=reel.ass[vout]")
     inputs = ["-i", "visual.mp4", "-i", str(story.p(tl["audio"]))]
-    filt = "[1:a]apad,aformat=channel_layouts=stereo,asplit=2[voice][key]"
+    filt = vchain + ";[1:a]apad,aformat=channel_layouts=stereo,asplit=2[voice][key]"
     mix = ["[voice]"]
     k = 2
     if tl.get("music"):
@@ -235,8 +237,8 @@ def render_ffmpeg(story: Story) -> Path:
         k += 1
     filt += f";{''.join(mix)}amix=inputs={len(mix)}:normalize=0:duration=first[aout]"
     out = story.p("render", "reel.ffmpeg.mp4")
-    p = subprocess.run(["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", filt, "-map", "0:v", "-map",
-                        "[aout]", "-vf", vf, "-t", f"{tl['duration']:.3f}", "-c:v", "libx264", "-crf", "18",
+    p = subprocess.run(["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", filt, "-map", "[vout]", "-map",
+                        "[aout]", "-t", f"{tl['duration']:.3f}", "-c:v", "libx264", "-crf", "18",
                         "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
                         "-movflags", "+faststart", str(out)], cwd=work, capture_output=True, text=True)
     if p.returncode != 0:

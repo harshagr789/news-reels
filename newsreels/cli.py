@@ -30,7 +30,7 @@ def _run_dir(p: str | None) -> Path:
     s = load_settings()
     if p:
         d = Path(p)
-        return d if d.is_absolute() or d.exists() else s.runs_dir / p
+        return (d if d.is_absolute() or d.exists() else s.runs_dir / p).resolve()  # stories need absolute paths
     runs = sorted(x for x in s.runs_dir.iterdir() if (x / "run.json").exists())
     if not runs:
         raise SystemExit("no runs yet")

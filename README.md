@@ -219,39 +219,117 @@ serif headline and a source/date tag sit on the footage for the first ~3.5 s, th
 remain. Code: `newsreels/clips.py`; template: `remotion/src/ClipReel.tsx` (own entry `src/clip.ts`).
 
 ```powershell
-# one video: the clip-editor agent picks the best 12-36 s moment (Instagram's API takes reels up to ~40 s) and writes the headline + post caption
+# one video: the clip-editor agent picks the strongest self-contained 20-85 s story and writes the headline + post caption;
+# the clip-judge agent then reads it as a stranger would and sends weak picks back (or skips the video)
 .\.venv\Scripts\python.exe -m newsreels clip make "https://www.youtube.com/watch?v=..." --target "Jensen Huang"
+# several reels from one video: one transcript, one editor pass for N different, non-overlapping moments
+.\.venv\Scripts\python.exe -m newsreels clip make "https://www.youtube.com/watch?v=..." --n 5 --name allin_ep
 # your own range and headline (no agent); also works with a local video file (--channel for the credit)
 .\.venv\Scripts\python.exe -m newsreels clip make <url|file> --start 812 --end 851 --headline "..." --kicker KEYNOTE
-# newest videos on the official channels in config/clip_targets.yaml, then make reels from the best ones
+# newest videos on the official channels in config/clip_targets.yaml; auto hands them to the clip-picker agent,
+# which keeps only videos with a story for a general audience and briefs the editor on each
+# (scan stops reading a channel at its first upload older than --days; --no-picker ranks by views per day)
 .\.venv\Scripts\python.exe -m newsreels clip scan --days 3
 .\.venv\Scripts\python.exe -m newsreels clip auto --n 2 [--inbox] [--account politics]
-# re-run a clip from a stage (e.g. another layout or headline)
+# re-run a clip from a stage (e.g. another layout or headline; --from moment asks the editor and judge again;
+# --cover pins the cover second through re-cuts; "hold" in clip.json overrides holds it for review on purpose)
 .\.venv\Scripts\python.exe -m newsreels clip redo <clip folder> --from frame --layout contain
+.\.venv\Scripts\python.exe -m newsreels clip redo <clip folder> --from cut --cover 5
 ```
+
+**Choosing what to clip** is done by three agents (Copilot CLI with `clips.agent_model`, default
+`claude-opus-5.5`, at `clips.agent_effort` high), with instructions in `.github/skills/`:
+
+- `clip-picker` (auto only): reads every candidate's title, description, chapters and momentum (views against
+  the channel's median) and keeps only videos that pass two gates: the speaker is a household name or has a
+  credential a stranger grasps in 6 words, and a topic touches everyday life, public stakes, science or a
+  personal story. It ranks them, skips stories posted this week, and writes a brief per pick (credential,
+  expected story, where to look). Its files: `runs/clips/_picks/<time>/`.
+- `clip-editor`: shortlists three moments of different kinds, needs setup, claim and payoff inside the clip
+  (`beats` in `moment.json`), opens cleanly (no "and so…"; the host's question is included when needed),
+  explains jargon, and frames non-famous speakers credential-first with a topic kicker.
+- `clip-judge`: an independent agent reads the reel as a stranger (headline, what is heard, what comes before
+  and after in the video, the editor's shortlist and its own earlier rounds) and scores
+  who/hook/standalone/jargon/stakes/accuracy. It passes only at `clips.judge_min_score` (7/10) with accuracy 5 and
+  standalone 4+ (any factual, name, credential, tense or subtitle error is sent back with the exact fix); else the
+  editor tries again with its notes (`clips.judge_rounds`, 2); a video with no good moment is skipped and `auto`
+  moves on to the next pick (`judge_history.json` in the clip folder).
+- `clip-visual-check` (after rendering, `clips.visual_check`): looks at the reel at 1 frame per second
+  (`render/visual.jpg`), the cover and the video's own transcript of the passage for the wrong person on the
+  cover, sponsor banners, other outlets' logos, on-screen name spellings and garbled subtitles (`visual.json`,
+  warnings in `qc.json`). Once per clip it applies its fixes - a cover second where the featured speaker is on
+  screen (the cover is then rendered with the headline kept on), subtitle corrections (a word, matched loosely,
+  or a whole line by its time and text - also for wrong translations; `|` splits a line where the speaker
+  changes; fixes that match nothing are logged) and `masks` over source pop-ups at the frame's edge - and
+  renders again.
+
+**Held for review**: a reel with a blocking problem - the visual check's `blocking` list (sponsor overlay, face
+cut off, speaker tiny for most of it, a contradicting on-screen name, an unfixable subtitle), an ending
+mid-sentence, a cut whose first or last words don't match the chosen passage (audio offset), or a length over
+`clips.post_max_s` - is exported to `exports/clips/_review/<folder>/` with a `HOLD.txt` and is not dropped into
+SocialInbox.
+
+Length: 20-85 s (`clips.min_s`/`max_s`), usually 35-55. Meta documents 15 min for Reels, but social-autopost saw
+Instagram reject longer ones, so for a reel over `clips.instagram_max_s` (40 s) the editor gives `ig_end` (snapped
+to a sentence end or pause), and `--inbox` writes `instagram.trim_to` for it in
+`post.yaml` (Facebook and YouTube get the whole reel); when there is no clean cut before the payoff, `post.yaml`
+says `platforms: [facebook]` instead. Set `clips.instagram_max_s: null` once a long Instagram
+post has gone through. **Rights**: a target with `rights: newsroom` (another outlet's reporting, e.g. 60 Minutes)
+is skipped by the picker and credited `NOT VERIFIED`.
+
+**India and other languages.** Targets with `region: india` (leaders, parliament and ministries, party channels,
+founders and podcasters, IPL teams, cricketers) are used with
+`clip auto --region india --focus "Indian politics, startups and sports"`; the picker then applies its India
+rules (Indian household names, balanced politics, no attack clips or communal framing, sports only with speech).
+Videos in Hindi, Tamil, Punjabi and other languages work: YouTube's own language is detected, its captions in
+that language become the transcript (whisper `clips.whisper_model_multi` when there are none), the editor and
+judge read them and write English, the `clip-translator` agent turns the timed subtitle lines into English
+(cached in `translation.json`), and the caption says "Translated from …". Cut edges follow the captions' times;
+when the cut's words can't be matched, the cut is lined up by the rhythm of speech (audio loudness against the
+captions' word times).
+
+When YouTube answers with "Sign in to confirm you're not a bot", the clip commands open youtube.com once in
+headless Edge (own profile `runs/.edge-yt-profile`, not signed in), save its visitor cookies to
+`runs/yt_cookies.txt` and retry; every later yt-dlp job sends those cookies.
 
 Stages (folder `runs/clips/<date>_<slug>/`):
 
-1. **transcript**: YouTube's own captions (word times, `>>` speaker turns) via news-media-agent's yt-dlp
+1. **transcript**: YouTube's own captions (word times, `>>` speaker turns; one English track per video, the
+   uploader's before the automatic one) via news-media-agent's yt-dlp
    setup (`newsreels/ytdl_helper.py`, run with `paths.media_python`); when there are none or YouTube
    rate-limits them (HTTP 429), a fast whisper pass over the audio (~10x real time on CPU).
-2. **moment**: the `clip-editor` agent (`.github/skills/clip-editor/SKILL.md`) reads `transcript.txt` and writes
-   `moment.json` (start/end, headline, kicker, quote, caption, hashtags). The program checks it: length,
-   quotes in the headline must be word for word in the passage, no hype words; the edges are moved to sentence
-   boundaries automatically; other problems go back to the agent (`clips.fix_rounds`).
+2. **moment**: the `clip-editor` agent reads `transcript.txt` (with the picker's brief, chapters and description)
+   and writes `moment.json` (start/end, headline, kicker, quote, caption, hashtags, type, beats, candidates). The
+   program checks it: length (20-85 s; usually 35-55), a clean opening, setup/claim/payoff inside the clip, quotes in the
+   headline word for word in the passage, no hype words; the edges are moved to sentence boundaries
+   automatically; other problems go back to the agent (`clips.fix_rounds`). Then the `clip-judge` agent decides
+   (see above).
 3. **cut**: downloads only the passage (+6 s margin; retried, then whole-video download if YouTube throttles),
    transcribes it with whisper, lines it up with the transcript at both ends and widens it to the sentence
-   edges whisper hears (no clipped words, no stray next sentence, never past 40 s), trims it exactly and
+   edges whisper hears (no clipped words, no stray next sentence, never past `clips.post_max_s`, 90 s), trims it exactly and
    normalises the loudness to -14 LUFS (`public/clip.mp4`). Subtitle words take YouTube's spelling where
    whisper misheard one word; names from the title and from the editor's headline/caption are respelled
-   (`AlphaGenome`, `OpenAI`, `Anthropic`).
-4. **frame**: faces every 0.2 s; per camera shot the speaker is the face group with the most area nearby in
-   time (false detections on hands or plants lose) → a steady 9:16 crop that keeps the face inside and jumps
+   (`AlphaGenome`, `OpenAI`, `Anthropic`), including near-misses of the editor's names (`Ruben` → `Rubin`).
+   When whisper returns the cut without punctuation but the uploader's own captions have it, the subtitles
+   use the captions. Fillers ("Mm-hmm." from the host) are ignored when lining up, and a match far from
+   where the download put the passage is rejected.
+4. **frame**: burned-in sponsor/brand bars ("Presented by …", logo strips, still letterbox bands) are cut off
+   first (the uncut file stays in `source/clip_full.mp4`). Faces every 0.2 s with OpenCV's YuNet detector
+   (`models/face_detection_yunet_2023mar.onnx`, downloaded once and checksum-verified; it finds turned faces the
+   Haar cascade misses, which stays as the fallback); per camera shot the speaker is the face group with the most area nearby in
+   time (false detections on hands or plants lose) - in a two-shot, the face whose mouth moves clearly more
+   over the shot, so the crop doesn't sit on a listening host - → a steady 9:16 crop that keeps the face inside and jumps
    only on cuts. Shots without the speaker (charts, slides, wide shots, B-roll) show the whole frame over a
    blurred copy with subtitles under it; layouts never flip faster than every 2 s. The headline goes where
-   the face is not. Sentence subtitles (≤2 lines) start when the headline goes.
-5. **render** (Remotion, 1080x1920 30 fps) + cover (the first frame under the headline with the speaker on
-   screen), **qc** (size, duration ≤ 40 s for Instagram, audio, loudness, rights, mid-sentence ending,
+   the face is not. Sentence subtitles (≤2 lines) also run under the headline (`clips.captions_during_headline`:
+   true; `"translated"` limits that to translated reels, false starts them when the headline goes, and one that
+   continues a sentence begun under the headline then starts with "…") - the opening line is often the hook;
+   with the headline at the bottom they sit inside the headline block at full size. `masks` in `moment.json`
+   (source seconds; from the visual check) cover a source pop-up at the picture's top or bottom edge with a
+   darkened blur. `cut_start`/`cut_end` in `moment.json` (source seconds) pin exact cut edges, e.g. to end
+   before applause.
+5. **render** (Remotion, 1080x1920 30 fps) + cover (a frame under the headline with the speaker on screen,
+   from the longest such shot, so not a quick cutaway to the host), **qc** (size, duration ≤ `clips.post_max_s`, audio, loudness, rights, mid-sentence ending,
    one-word subtitles, silent stretches, layout switching) with a contact sheet `render/sheet.jpg`,
    **export** to `exports/clips/<folder>/` (`reel.mp4`, `cover.jpg`, `caption.txt`, `credits.txt`,
    `captions.srt`). `--inbox` also drops `video.mp4` + `caption.txt` + `post.yaml` (Instagram cover frame)
