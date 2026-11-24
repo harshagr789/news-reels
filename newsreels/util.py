@@ -140,9 +140,50 @@ def words(text: str) -> list[str]:
     return [w for w in re.split(r"\s+", (text or "").strip()) if w]
 
 
+def pid_alive(pid: int) -> bool:
+    """True when a process with this id is running (on Windows via OpenProcess/GetExitCodeProcess)."""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = ctypes.c_void_p
+        k32.OpenProcess.argtypes = (ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong)
+        k32.GetExitCodeProcess.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong))
+        k32.CloseHandle.argtypes = (ctypes.c_void_p,)
+        h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return ctypes.get_last_error() == 5  # access denied: the process exists
+        try:
+            code = ctypes.c_ulong()
+            return bool(k32.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+        finally:
+            k32.CloseHandle(h)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _lock_owner_gone(path: Path) -> bool:
+    """The lock file names a process that no longer runs (killed with taskkill /F, crashed)."""
+    try:
+        txt = path.read_text().strip()
+        age = time.time() - path.stat().st_mtime
+    except OSError:
+        return False
+    if not txt.isdigit():
+        return age > 10  # the owner died between creating the file and writing its pid
+    return not pid_alive(int(txt))
+
+
 @contextmanager
 def file_lock(path: Path, timeout: float = 600):
-    """Cross-process lock using an exclusive lock file."""
+    """Cross-process lock using an exclusive lock file holding the owner's pid. A lock left behind by a
+    process that is gone is broken at once; any other lock counts as stale after `timeout` seconds."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     start = time.monotonic()
@@ -154,11 +195,13 @@ def file_lock(path: Path, timeout: float = 600):
             break
         except FileExistsError:
             try:  # stale lock from a crashed process
-                if time.time() - path.stat().st_mtime > timeout:
+                if time.time() - path.stat().st_mtime > timeout or _lock_owner_gone(path):
                     path.unlink(missing_ok=True)
                     continue
             except FileNotFoundError:
                 continue
+            except PermissionError:  # another process is replacing it right now
+                pass
             if time.monotonic() - start > timeout:
                 raise TimeoutError(f"lock busy: {path}")
             time.sleep(0.2)

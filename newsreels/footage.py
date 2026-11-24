@@ -9,6 +9,7 @@ ladder (Deno JS runtime, tv_embedded client, Edge visitor cookies) when YouTube 
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -16,6 +17,8 @@ import re
 import shutil
 import subprocess
 import time
+import uuid
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, quote_plus, urlencode, urljoin, urlsplit, urlunsplit
@@ -73,9 +76,25 @@ def _norm(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 
+def blocked_domain(url: str) -> str | None:
+    """The `sources.blocked_domains` entry the URL's host belongs to (host or a subdomain of it)."""
+    host = domain(url)
+    if not host:
+        return None
+    for d in load_settings().get("sources.blocked_domains") or []:
+        d = str(d).lower().removeprefix("www.")
+        if host == d or host.endswith("." + d):
+            return d
+    return None
+
+
 def classify(channel: str = "", handle: str = "", url: str = "") -> dict:
     """{'blocked': reason} | {'listed': True, 'origin', 'rights', 'name', 'beats'} | {'listed': False}"""
     s = load_settings()
+    bd = blocked_domain(url)
+    if bd:
+        why = (s.get("sources.blocked_domain_why") or {}).get(bd)
+        return {"blocked": why or f"{bd} is on the block-list"}
     names = {_norm(channel), _norm(handle.lstrip("@")), _norm(domain(url))} - {""}
     hay = f"{channel} {handle}".lower()
     for b in s.get("sources.blocked_channels") or []:
@@ -148,6 +167,18 @@ def canonical(url: str) -> str:
         return f"https://www.youtube.com/watch?v={vid}"
     m = re.search(r"(?:twitter|x)\.com/(?:[A-Za-z0-9_]+|i(?:/web)?)/status(?:es)?/(\d+)", url or "")
     return f"https://x.com/i/status/{m.group(1)}" if m else url
+
+
+def media_key(url: str) -> str:
+    """A file-name-safe key for a video URL: the YouTube id, the X post id, else a short hash of the URL
+    (never yt-dlp's own id, which for generic pages is decoded from the URL and may contain '../' or ':')."""
+    vid = youtube_id(url) if is_youtube(url) else None
+    if vid and re.fullmatch(r"[\w-]{11}", vid):
+        return vid
+    m = re.search(r"x\.com/i/status/(\d+)$", canonical(url))
+    if m:
+        return "x" + m.group(1)
+    return "u" + hashlib.sha1(canonical(url).encode("utf-8")).hexdigest()[:12]
 
 
 # ------------------------------------------------------------------ YouTube search (web page, no player calls)
@@ -482,7 +513,7 @@ def summarize_info(info: dict, url: str) -> dict:
 
 def video_info(story: Story | None, url: str, refresh: bool = False) -> dict:
     url = canonical(url)
-    key = youtube_id(url) or re.sub(r"[^\w]+", "_", url)[-60:]
+    key = media_key(url)
     cache = extra_dir(story) / "_info" / f"{key}.json" if story else None
     if cache and cache.exists() and not refresh:
         return read_json(cache)
@@ -615,8 +646,10 @@ def storyboard(story: Story, url: str, start: float = 0, end: float | None = Non
     dur = float(info.get("duration_s") or 0)
     end = min(end if end is not None else dur or start + 180, dur or 1e9)
     work = extra_dir(story) / "_work"
-    key = info.get("id") or slug(url)[-20:]
+    key = media_key(url)
     out = work / f"sb_{key}_{int(start)}-{int(end)}{'_exact' if exact else ''}.jpg"
+    if work.resolve() not in out.resolve().parents:
+        raise RuntimeError("refusing a preview path outside the story's media folder")
     title = f"{info.get('channel', '')} | {info.get('title', '')[:90]} | {info.get('published') or '?'}"
     tiles = []
     if info.get("storyboard") and not exact:
@@ -653,8 +686,27 @@ def save_extra(story: Story, data: dict) -> None:
     write_json(extra_dir(story) / "extra.json", data)
 
 
+@contextmanager
+def extra_txn(story: Story):
+    """Read-modify-write of extra.json under a lock, so parallel `nr` calls never lose or reuse entries.
+    Hold it only for the bookkeeping, never during a download. Nothing is saved if the block raises."""
+    d = extra_dir(story)
+    d.mkdir(parents=True, exist_ok=True)
+    with file_lock(d / "extra.json.lock", timeout=120):
+        data = load_extra(story)
+        data.setdefault("items", [])
+        data.setdefault("pages", {})
+        yield data
+        save_extra(story, data)
+
+
 def _next_id(data: dict) -> str:
-    return f"x{len(data['items']) + 1:02d}"
+    nums = [int(m.group(1)) for x in data.get("items", []) if (m := re.fullmatch(r"x(\d+)", str(x.get("id", ""))))]
+    return f"x{max(nums, default=0) + 1:02d}"
+
+
+def _tmp_stem(d: Path) -> Path:
+    return d / f"_tmp_{os.getpid()}_{uuid.uuid4().hex[:10]}"
 
 
 def _origin(origin: str | None, official: bool, cls: dict, fallback: str) -> str:
@@ -668,51 +720,61 @@ def _origin(origin: str | None, official: bool, cls: dict, fallback: str) -> str
 
 
 def cut_clip(story: Story, url: str, start: float, length: float, shot: str, why: str, *, origin: str | None = None,
-             official: bool = False, credit: str | None = None, generic: bool = False) -> dict:
-    """Download only [start, start+length] (<=1080p) into media/extra/clips and record it."""
+             official: bool = False, credit: str | None = None, generic: bool = False, download=None) -> dict:
+    """Download only [start, start+length] (<=1080p) into media/extra/clips and record it. The download goes to
+    a temporary name; the id is assigned and the file renamed under the extra.json lock afterwards."""
     info = video_info(story, url)
     cls = classify(info.get("channel", ""), info.get("handle") or "", info.get("url", url))
+    if not cls.get("blocked") and blocked_domain(url):
+        cls = classify(url=url)
     if cls.get("blocked"):
-        raise RuntimeError(f"blocked source ({info.get('channel')}): {cls['blocked']}")
+        raise RuntimeError(f"blocked source ({info.get('channel') or domain(url)}): {cls['blocked']}")
     max_len = float(cfg("max_clip_s", 15))
     length = max(2.0, min(float(length), max_len))
     dur = float(info.get("duration_s") or 0)
     if dur and start >= dur:
         raise RuntimeError(f"start {start}s is past the end of the video ({dur:.0f}s)")
     end = min(start + length, dur) if dur else start + length
-    data = load_extra(story)
-    xid = _next_id(data)
     d = extra_dir(story) / "clips"
     d.mkdir(parents=True, exist_ok=True)
-    stem = d / f"{xid}_{slug(shot, 24)}"
+    tmp = _tmp_stem(d)
     h = int(cfg("max_height", 1080))
-    ytdlp(["-f", "bv*+ba/b", "-S", f"res:{h},vcodec:h264,acodec:aac", "--download-sections", f"*{start}-{end}",
-           "--force-keyframes-at-cuts", "--merge-output-format", "mp4", "-o", str(stem) + ".%(ext)s"],
-          canonical(url), timeout=900)
-    got = [p for p in d.glob(stem.name + ".*") if p.suffix not in (".part", ".ytdl")]
-    if not got:
-        raise RuntimeError("the download produced no file")
-    meta = probe(got[0])
-    if meta["duration"] < 1:
-        got[0].unlink(missing_ok=True)
-        raise RuntimeError("the downloaded section is empty")
-    org = _origin(origin, official, cls, "social" if is_x(url) else "creator")
-    default_credit = (f"{info.get('handle')} on X" if is_x(url) and info.get("handle") else
-                      info.get("channel") or info.get("handle") or domain(url))
-    item = {"id": xid, "kind": "clip", "path": got[0].relative_to(story.dir).as_posix(), "shot": shot, "why": why,
-            "credit": credit or default_credit,
-            "rights": RIGHTS[org], "origin": org, "channel": info.get("channel") or "",
-            "handle": info.get("handle"), "title": info.get("title", ""),
-            "source_url": _timestamped(info.get("url") or url, start), "published": info.get("published"),
-            "start": start, "end": round(start + meta["duration"], 2), "duration": round(meta["duration"], 2),
-            "width": meta["width"], "height": meta["height"], "vertical": meta["height"] > meta["width"],
-            "generic": generic, "added": now_iso()}
-    age = with_event_age(story, info)
-    if "days_after_event" in age:
-        item["days_after_event"] = age["days_after_event"]
-    data["items"].append(item)
-    save_extra(story, data)
-    return item
+    try:
+        if download:
+            download(tmp, start, end)
+        else:
+            ytdlp(["-f", "bv*+ba/b", "-S", f"res:{h},vcodec:h264,acodec:aac", "--download-sections",
+                   f"*{start}-{end}", "--force-keyframes-at-cuts", "--merge-output-format", "mp4",
+                   "-o", str(tmp) + ".%(ext)s"], canonical(url), timeout=900)
+        got = [p for p in d.glob(tmp.name + ".*") if p.suffix not in (".part", ".ytdl")]
+        if not got:
+            raise RuntimeError("the download produced no file")
+        meta = probe(got[0])
+        if meta["duration"] < 1:
+            raise RuntimeError("the downloaded section is empty")
+        org = _origin(origin, official, cls, "social" if is_x(url) else "creator")
+        default_credit = (f"{info.get('handle')} on X" if is_x(url) and info.get("handle") else
+                          info.get("channel") or info.get("handle") or domain(url))
+        age = with_event_age(story, info)
+        with extra_txn(story) as data:
+            xid = _next_id(data)
+            final = d / f"{xid}_{slug(shot, 24)}{got[0].suffix}"
+            os.replace(got[0], final)
+            item = {"id": xid, "kind": "clip", "path": final.relative_to(story.dir).as_posix(), "shot": shot,
+                    "why": why, "credit": credit or default_credit,
+                    "rights": RIGHTS[org], "origin": org, "channel": info.get("channel") or "",
+                    "handle": info.get("handle"), "title": info.get("title", ""),
+                    "source_url": _timestamped(info.get("url") or url, start), "published": info.get("published"),
+                    "start": start, "end": round(start + meta["duration"], 2), "duration": round(meta["duration"], 2),
+                    "width": meta["width"], "height": meta["height"], "vertical": meta["height"] > meta["width"],
+                    "generic": generic, "added": now_iso()}
+            if "days_after_event" in age:
+                item["days_after_event"] = age["days_after_event"]
+            data["items"].append(item)
+        return item
+    finally:
+        for p in d.glob(tmp.name + "*"):
+            p.unlink(missing_ok=True)
 
 
 def _timestamped(url: str, start: float) -> str:
@@ -724,12 +786,11 @@ def _timestamped(url: str, start: float) -> str:
 
 
 def drop_extra(story: Story, xid: str, why: str) -> dict:
-    data = load_extra(story)
-    it = next((x for x in data["items"] if x["id"] == xid), None)
-    if not it:
-        raise SystemExit(f"unknown extra id {xid}")
-    it["removed"], it["removed_why"] = True, why
-    save_extra(story, data)
+    with extra_txn(story) as data:
+        it = next((x for x in data["items"] if x["id"] == xid), None)
+        if not it:
+            raise SystemExit(f"unknown extra id {xid}")
+        it["removed"], it["removed_why"] = True, why
     return {"removed": xid}
 
 
@@ -871,9 +932,12 @@ def page_media(story: Story, url: str, fetch=None) -> dict:
     off = [d.lower() for d in (read_json(story.p("dossier.json"), {}) or {}).get("official_sites", [])]
     host = domain(url)
     res["official_page"] = any(host == d or host.endswith("." + d) for d in off)
-    data = load_extra(story)
-    data.setdefault("pages", {})[url] = {"photos": res["photos"], "official": res["official_page"]}
-    save_extra(story, data)
+    blocked = blocked_domain(url)
+    if blocked:
+        res["blocked"] = f"{blocked} is on the block-list: use nothing from this page"
+        res["photos"], res["youtube"], res["x_posts"], res["video_files"] = [], [], [], []
+    with extra_txn(story) as data:
+        data["pages"][url] = {"photos": res["photos"], "official": res["official_page"]}
     res["page"] = url
     return res
 
@@ -882,33 +946,41 @@ def add_photo(story: Story, image_url: str, shot: str, why: str, *, page: str = 
               origin: str | None = None, official: bool = False, generic: bool = False, get=None) -> dict:
     """Download a photo (credit kept, overlay parameters stripped) into media/extra/images and record it."""
     from PIL import Image
-    data = load_extra(story)
     clean = strip_overlay_params(image_url)
-    known = next((p for pg in (data.get("pages") or {}).values() for p in pg.get("photos", [])
-                  if p["url"] == clean), {})
-    pg = (data.get("pages") or {}).get(page, {})
+    cls = classify(credit or "", "", page or image_url)
+    if not cls.get("blocked") and blocked_domain(clean):
+        cls = classify(url=clean)
+    if cls.get("blocked"):
+        raise RuntimeError(f"blocked source ({credit or domain(page or clean)}): {cls['blocked']}")
     content = (get or (lambda u: _get(u, referer=page, raw=True).content))(clean)
     im = Image.open(io.BytesIO(content))
     im.load()
     w, h = im.size
     if min(w, h) < int(cfg("min_photo_px", 600)):
         raise RuntimeError(f"too small ({w}x{h}); the short side must be at least {cfg('min_photo_px', 600)} px")
-    xid = _next_id(data)
     d = extra_dir(story) / "images"
     d.mkdir(parents=True, exist_ok=True)
-    path = d / f"{xid}_{slug(shot, 24)}.jpg"
-    im.convert("RGB").save(path, "JPEG", quality=92)
-    cls = classify(credit or "", "", page or image_url)
-    org = _origin(origin, official or bool(pg.get("official")), cls, "news")
-    item = {"id": xid, "kind": "image", "path": path.relative_to(story.dir).as_posix(), "shot": shot, "why": why,
-            "credit": credit or known.get("credit") or domain(page or image_url), "rights": RIGHTS[org],
-            "origin": org, "channel": domain(page or image_url), "source_url": page or clean, "image_url": clean,
-            "caption": known.get("caption", ""), "width": w, "height": h, "generic": generic, "added": now_iso()}
-    if known.get("file_or_representative"):
-        item["file_or_representative"] = True
-    data["items"].append(item)
-    save_extra(story, data)
-    return item
+    tmp = _tmp_stem(d).with_suffix(".jpg")
+    try:
+        im.convert("RGB").save(tmp, "JPEG", quality=92)
+        with extra_txn(story) as data:
+            known = next((p for pg in data["pages"].values() for p in pg.get("photos", []) if p["url"] == clean), {})
+            pg = data["pages"].get(page, {})
+            org = _origin(origin, official or bool(pg.get("official")), cls, "news")
+            xid = _next_id(data)
+            path = d / f"{xid}_{slug(shot, 24)}.jpg"
+            os.replace(tmp, path)
+            item = {"id": xid, "kind": "image", "path": path.relative_to(story.dir).as_posix(), "shot": shot,
+                    "why": why, "credit": credit or known.get("credit") or domain(page or image_url),
+                    "rights": RIGHTS[org], "origin": org, "channel": domain(page or image_url),
+                    "source_url": page or clean, "image_url": clean, "caption": known.get("caption", ""),
+                    "width": w, "height": h, "generic": generic, "added": now_iso()}
+            if known.get("file_or_representative"):
+                item["file_or_representative"] = True
+            data["items"].append(item)
+        return item
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 # ------------------------------------------------------------------ for media_index

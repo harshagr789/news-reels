@@ -126,6 +126,14 @@ sources:
     AI-avatar news channels, business-TV studio packages (CNBC-TV18, ET Now, Zee Business, NDTV Profit,
     Bloomberg TV), Hindi regional packages with heavy tickers (Zee News, Aaj Tak, ABP, News18 India, TV9),
     templated news Shorts when the horizontal original exists, AI-made or "LEAKED" renders
+  blocked_domains:    # pages/photos/video from these sites (and their subdomains) are never used
+    [pib.gov.in, ddnews.gov.in, newsonair.gov.in, prasarbharati.gov.in, sansadtv.nic.in]
+  blocked_domain_why:
+    pib.gov.in: "PIB requires a prominent on-screen credit"
+    ddnews.gov.in: "Prasar Bharati: personal/educational use only"
+    newsonair.gov.in: "Prasar Bharati: personal/educational use only"
+    prasarbharati.gov.in: "Prasar Bharati: personal/educational use only"
+    sansadtv.nic.in: "Prasar Bharati: personal/educational use only"
   blocked_channels:
     - {name: DD News, why: "Prasar Bharati: personal/educational use only"}
     - {name: DD India, why: "Prasar Bharati: personal/educational use only"}

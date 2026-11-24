@@ -193,9 +193,10 @@ def _block_sources(items: list[dict]) -> None:
     for it in items:
         if it.get("blocked"):
             continue
-        c = classify(it.get("channel") or it.get("credit", ""), it.get("credit", ""), "")
+        c = classify(it.get("channel") or it.get("credit", ""), it.get("credit", ""), it.get("source_url", ""))
         if c.get("blocked"):
             it["blocked"], it["blocked_why"] = True, c["blocked"]
+
 
 def _clip_item(f: Path, rel: str, c: dict, shot: str, credit: str, rights: str) -> dict | None:
     """A kept clip. The original (landscape) cut is preferred: the reel reframes it around its subject, which
