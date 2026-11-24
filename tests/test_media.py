@@ -25,9 +25,16 @@ def _story(tmp_path: Path, kept: list[dict], finished: bool = True, credits: lis
 
 def test_third_party_photos_count_and_no_clip_demand_when_enough(tmp_path):
     kept = [{"id": f"c{i}", "shot": "market", "why": "", "path": f"images/{i}.jpg", "rights": "third_party"}
-            for i in range(5)]
+            for i in range(6)]
     st = _story(tmp_path, kept)
-    assert [m["id"] for m in media.media_index(st)] == ["m01", "m02", "m03", "m04", "m05"]
+    f = st.dir / "media" / "2026-11-17_x"
+    (f / "clips").mkdir()
+    (f / "clips" / "01_mcx.mp4").write_bytes(b"mp4")
+    state = media.read_json(f / "_work" / "state.json")
+    state["clips"] = [{"video": "v", "path": "clips/01_mcx.mp4", "start": 1, "end": 9, "shot": "market",
+                       "why": "", "channel": "MCX"}]
+    write_json(f / "_work" / "state.json", state)
+    assert [m["id"] for m in media.media_index(st)] == ["m01", "m02", "m03", "m04", "m05", "m06", "m07"]
     assert media.assess(st) == ([], [])
 
 
