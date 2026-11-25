@@ -30,7 +30,8 @@ your file viewing tool, read `script.json`, and compare the script with what the
   hook text inside the middle 3:4 of the frame.
 - **Pronunciation.** Names, acronyms or numbers the voice was clearly heard saying differently from the
   script (for example "ICRA" heard as "I C R A"). Speech recognition makes small mistakes; only report
-  clear mismatches.
+  clear mismatches. The narration is directed (one tone, a stressed word or two, pauses at dashes): that
+  is intended, and captions keep the script's plain spelling, so don't report emphasis or pauses as issues.
 
 ## Logos, bugs and watermarks: what is acceptable
 

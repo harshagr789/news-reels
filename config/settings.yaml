@@ -212,6 +212,9 @@ voice:
   provider: elevenlabs  # elevenlabs (needs ELEVENLABS_API_KEY) | kokoro (local, free) | sarvam | edge | sapi
   fallback: kokoro    # used when the provider fails (no key, no credits); null = only sapi
   loudness_lufs: -14
+  director:           # voice-director agent: tone, one stressed word per segment, pauses, IPA names -> audio/delivery.json
+    enabled: true     # false = the voice reads the plain script
+    timeout_min: 6
   elevenlabs:         # https://elevenlabs.io/docs/api-reference/text-to-speech/convert-with-timestamps
     voice_id: eUKPwd15VeaPJ9bDZ6iM   # Adarsh - Calm, Captivating and Versatile (Indian English, male)
     voice_name: Adarsh - Calm, Captivating and Versatile

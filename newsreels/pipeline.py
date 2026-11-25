@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from . import articles, media, qc, render, search, timeline, video, voice
+from . import articles, delivery, media, qc, render, search, timeline, video, voice
 from .agent import run_agent, skill_text
 from .config import ROOT, load_settings
 from .state import Story
@@ -337,6 +337,16 @@ def do_script(story: Story, log: Logger) -> dict:
     return out
 
 
+def do_voice(story: Story, log: Logger) -> dict:
+    """Direct the performance (audio/delivery.json; never blocks), then voice the script."""
+    directed = delivery.make_delivery(story, log=lambda m: log(m, story.name))
+    res = voice.make_voice(story)
+    res["delivery"] = directed
+    if directed.get("warnings"):
+        res["warnings"] = [f"voice director: {w}" for w in directed["warnings"]]
+    return res
+
+
 def do_render(story: Story, log: Logger, engine: str | None = None) -> dict:
     return render.render(story, engine, log=lambda m: log(m, story.name))
 
@@ -367,8 +377,11 @@ def process_story(story: Story, log: Logger, sems: dict, start: str = "research"
                                                    ROOT / ".github" / "skills" / "reel-scriptwriter",
                                                    ROOT / ".github" / "skills" / "reel-editor"],
                    [story.p("script.json")], str(s.get("script"))),  # new writing rules mean a new script
-        "voice": (lambda: voice.make_voice(story), [story.p("script.json")], [story.p("audio", "words.json")],
-                  str(s.get("voice")) + story_theme(story.spec)),
+        # the voice director (audio/delivery.json) runs first inside this stage: a new script or new director
+        # rules mean a new performance
+        "voice": (lambda: do_voice(story, log), [story.p("script.json"),
+                                                  ROOT / ".github" / "skills" / "voice-director"],
+                  [story.p("audio", "words.json")], str(s.get("voice")) + story_theme(story.spec)),
         # the picture is planned after the voice: cuts land on spoken words; text cards only when opted in
         "video": (lambda: video.make_video(story, log),
                   [story.p("script.json"), story.p("audio", "words.json"), story.p("media_index.json"),
@@ -524,8 +537,13 @@ def write_report(run_dir: Path) -> Path:
         stages = state.get("stages", {})
         rr = stages.get("render", {}).get("result") or {}
         q = stages.get("qc", {}).get("result") or {}
+        vr = stages.get("voice", {}).get("result") or {}
+        directed = vr.get("delivery") or {}
         lines += [f"## {st.spec.get('rank')}. {st.spec.get('title')}  —  {state.get('status')}",
-                  f"- theme: {story_theme(st.spec)}; voice: {(stages.get('voice', {}).get('result') or {}).get('voice', '-')}",
+                  f"- theme: {story_theme(st.spec)}; voice: {vr.get('voice', '-')}"
+                  + (f"; directed: {directed['tone']} tone, emphasis {', '.join(directed.get('emphasis') or []) or 'none'}"
+                     if directed.get("tone") else f"; directed: {directed['fallback']}" if directed.get("fallback")
+                     else ""),
                   "- stages: " + ", ".join(f"{k}={v.get('status')}" for k, v in stages.items())]
         if state.get("reason"):
             lines.append(f"- reason: {state['reason']}")

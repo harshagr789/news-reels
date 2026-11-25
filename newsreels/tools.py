@@ -11,6 +11,7 @@
   nr check-script                      (scriptwriter) validate script.json
   nr narration                         (director) the voiced script with word timings
   nr check-video                       (director) validate video.json
+  nr check-delivery                    (voice director) validate audio/delivery.draft.json
 
 Media agent (footage beyond the subject's own channel; files go to media/extra/, ids x01 ...):
   nr yt-search "<query>" [--channel @handle] [--sort date|relevance] [--n 12] [--details 3]
@@ -252,6 +253,14 @@ def cmd_check_video(a):
     sys.exit(0 if not errs else 1)
 
 
+def cmd_check_delivery(a):
+    from .delivery import DRAFT, read_draft
+    st = story_from_env_or_cwd()
+    _, errs = read_draft(st)
+    emit({"ok": not errs, "file": DRAFT, "errors": errs})
+    sys.exit(0 if not errs else 1)
+
+
 def _clean_arg(a: str) -> str:
     """Drop terminal hyperlink (OSC 8) remnants that an agent may copy along with a URL:
     `8;id=md-x;https://...` or ESC]8;;...ESC\\ -> the plain text."""
@@ -287,6 +296,7 @@ def main(argv=None):
     sp.add_parser("check-script").set_defaults(fn=cmd_check_script)
     sp.add_parser("narration").set_defaults(fn=cmd_narration)
     sp.add_parser("check-video").set_defaults(fn=cmd_check_video)
+    sp.add_parser("check-delivery").set_defaults(fn=cmd_check_delivery)
     p = sp.add_parser("yt-search")
     p.add_argument("query")
     p.add_argument("--channel")
