@@ -111,8 +111,12 @@ def spelled_numbers(text: str, minimum: int = 11) -> set[str]:
             out.add(str(total + cur))
         total, cur, active = 0, 0, False
 
-    for w in re.findall(r"[a-z]+", (text or "").lower()):
-        if w in _UNITS or w in _TENS:
+    toks = re.findall(r"[a-z]+", (text or "").lower())
+    for i, w in enumerate(toks):
+        nxt = toks[i + 1] if i + 1 < len(toks) else ""
+        if w in ("a", "an") and not active and (nxt == "hundred" or nxt in _SCALES):
+            cur, active = 1, True  # "a hundred and eighty one" is 181, not 81
+        elif w in _UNITS or w in _TENS:
             v = _UNITS.get(w, _TENS.get(w))
             extends = active and (cur % 100 == 0 or (w in _UNITS and v < 10 and cur % 10 == 0
                                                      and cur % 100 >= 20))
@@ -121,9 +125,14 @@ def spelled_numbers(text: str, minimum: int = 11) -> set[str]:
             cur, active = cur + v, True
         elif w == "hundred" and active:
             cur = max(cur, 1) * 100
-        elif w in _SCALES and active:
-            total += max(cur, 1) * _SCALES[w]
+        elif w == "thousand" and active:
+            total += max(cur, 1) * 1000
             cur = 0
+        elif w in _SCALES and active:
+            # facts write "Rs 15,000 crore" / "$4.5 billion": keep the coefficient, as numbers_in() does for digits
+            cur = total + cur
+            total = 0
+            flush()
         elif w == "and" and active:
             continue
         else:

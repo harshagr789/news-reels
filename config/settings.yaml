@@ -178,6 +178,10 @@ script:
   min_voice_s: 21     # measured narration length (the script is sent back until it fits)
   max_voice_s: 36     # natural narrators (ElevenLabs ~2 words/s) need the room; Instagram API caps reels at ~40 s
   max_hook_words: 18
+  max_hook_first_sentence_words: 15   # the news lands early; a longer first sentence is sent back (a warning
+                                      # once the fix rounds are used up)
+  max_sentence_words: 18   # one listen: longer sentences are sent back (a warning once the fix rounds are used up)
+  max_spoken_numbers: 3    # distinct numbers per reel (years and numbers under 11 not counted); more is a warning
   max_onscreen_words: 5
   min_beats: 2
   max_beats: 4
@@ -188,7 +192,15 @@ script:
   editor: true        # a news-editor agent fact-checks and scores the script before it is voiced
   editor_rounds: 2    # editor -> writer fix rounds at most
   allowed_initials: [BJP, AAP, NDA, US, UK, UN, AI, IPL, ICC, CEO, MP, MLA, EU, ISRO, NASA, IPO, GDP, RBI, EV,
-                     NATO, BCCI, UPI, TV, F1, GPT, OK, FIFA, NFL, NBA, CBI, IIT, DRS, LBW, MPs, CEOs]
+                     NATO, BCCI, UPI, TV, F1, GPT, OK, FIFA, NFL, NBA, CBI, IIT, DRS, LBW, MPs, CEOs,
+                     NEET, JEE, GST, EMI, CNG, BS6, T20, HSBC, TCS, KL]   # short forms viewers say
+  # never on screen, in the title or in the caption (owner rule); merged with the dossier's outlets at check time
+  outlet_names: [Reuters, Bloomberg, PTI, ANI, IANS, Associated Press, AFP, Agence France Presse, Mint, Livemint,
+                 Business Standard, Economic Times, The Hindu, Hindustan Times, Times of India, Times Now,
+                 Indian Express, NDTV, India Today, India TV, Republic World, Firstpost, Moneycontrol, CNBC-TV18,
+                 CNBCTV18, Deccan Herald, Zee News, NewsBytes, BusinessLine, Free Press Journal, News18, ThePrint,
+                 WION, Gadgets 360, MacRumors, Smartprix, Fone Arena, TechCrunch, The Verge, BBC, CNN,
+                 Al Jazeera, Financial Times, Wall Street Journal, New York Times, Washington Post, The Guardian]
   banned_words: [tough, brutal, shocking, historic, massive, huge, slammed, blasted, stunning, explosive,
                  bombshell, outrage, destroyed, epic, insane]
 
