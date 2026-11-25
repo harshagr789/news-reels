@@ -3,6 +3,7 @@ what to fix. Checks never trust the agent: fact status is recomputed from distin
 must appear in the cited articles, and URLs must have come from a real search or fetch."""
 from __future__ import annotations
 
+import difflib
 import re
 from pathlib import Path
 
@@ -486,3 +487,103 @@ def approximates(text: str, num: str, fact_nums: set[str], tol: float) -> bool:
 
 def save_normalized(path: Path, data: dict) -> None:
     write_json(path, data)
+
+
+# ------------------------------------------------------------------ voice direction (audio/delivery.json)
+DELIVERY_TONES = ("serious", "upbeat", "urgent", "warm", "neutral")
+MAX_EMPHASIS_PER_REEL = 3
+DELIVERY_PUNCT = {",", ".", "\u2014", "\u2026"}  # commas, full stops, em dash, ellipsis (also "...")
+_PAUSES = re.compile(r"\u2014|\.\.\.|\u2026")
+_EDGE_PUNCT = "\"'\u201c\u201d\u2018\u2019()[]{}<>,.;:!?*\u2014\u2013-\u2026"
+
+
+def script_hash(script: dict) -> str:
+    """Identity of the spoken script: delivery.json is only valid for the script it was directed from."""
+    import hashlib
+    import json
+    texts = [g.get("text", "") for g in (script or {}).get("segments") or []]
+    return hashlib.sha1(json.dumps(texts, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+
+
+def _perf_tokens(text: str) -> list[str]:
+    """The words of a line with punctuation around them dropped (pauses split words: "win—six")."""
+    text = _PAUSES.sub(" ", str(text).replace("\u2019", "'"))
+    return [t for t in (w.strip(_EDGE_PUNCT) for w in text.split()) if t]
+
+
+def _caps(word: str) -> bool:
+    letters = [c for c in word if c.isalpha()]
+    return bool(letters) and all(c.isupper() for c in letters)
+
+
+def delivery_problems(script: dict, delivery: dict) -> list[str]:
+    """What is wrong with a voice director's delivery.json for this script (empty = usable). The performance
+    text must say exactly the script's words in order; it may only add one CAPS word per segment (3 per reel)
+    and newsreader punctuation (commas, full stops, an em dash before a payoff, one "..." per reel)."""
+    if not isinstance(delivery, dict):
+        return ["delivery is not a JSON object"]
+    segs = (script or {}).get("segments") or []
+    probs = []
+    if delivery.get("problems"):
+        probs.append("the director marked this delivery as invalid (it has 'problems')")
+    if delivery.get("script_hash") is not None and delivery.get("script_hash") != script_hash(script):
+        probs.append("script_hash does not match script.json (the script changed after directing)")
+    if delivery.get("tone") not in DELIVERY_TONES:
+        probs.append(f"tone must be one of {', '.join(DELIVERY_TONES)} (got {delivery.get('tone')!r})")
+    dsegs = delivery.get("segments")
+    if not isinstance(dsegs, list) or len(dsegs) != len(segs):
+        probs.append(f"segments must have one entry per script segment ({len(segs)}), got "
+                     f"{len(dsegs) if isinstance(dsegs, list) else type(dsegs).__name__}")
+        dsegs = dsegs if isinstance(dsegs, list) else []
+    names = delivery.get("names", {})
+    if not isinstance(names, dict):
+        probs.append("names must be an object {name as written in the script: IPA}")
+        names = {}
+    name_words = {w.lower() for k in names for w in _perf_tokens(k)}
+    emphasis, ellipses, script_ellipses = [], 0, 0
+    for i, (g, dg) in enumerate(zip(segs, dsegs)):
+        n = i + 1
+        if not isinstance(dg, dict) or dg.get("seg") != i or not isinstance(dg.get("text"), str) \
+                or not dg["text"].strip():
+            probs.append(f"segment {n}: must be {{\"seg\": {i}, \"text\": \"...\"}} in script order")
+            continue
+        src, txt = str(g.get("text", "")).replace("\u2019", "'"), dg["text"].replace("\u2019", "'")
+        if re.search(r"[\[\]<>]", txt):
+            probs.append(f"segment {n}: no audio tags, SSML or brackets in the text (the tone is set by 'tone')")
+        a, b = _perf_tokens(src), _perf_tokens(txt)
+        if [w.lower() for w in a] != [w.lower() for w in b]:
+            sm = difflib.SequenceMatcher(None, [w.lower() for w in a], [w.lower() for w in b])
+            diff = [f"'{' '.join(a[i1:i2]) or '-'}' -> '{' '.join(b[j1:j2]) or '-'}'"
+                    for op, i1, i2, j1, j2 in sm.get_opcodes() if op != "equal"]
+            probs.append(f"segment {n}: the words must be exactly the script's, in order ({'; '.join(diff[:3])})")
+        else:
+            caps = [y for x, y in zip(a, b) if _caps(y) and not _caps(x)]
+            if len(caps) > 1:
+                probs.append(f"segment {n}: at most one word in CAPS per segment (got {', '.join(caps)})")
+            for w in caps:
+                if w.lower() in name_words:
+                    probs.append(f"segment {n}: '{w}' has an IPA pronunciation in names; don't put it in CAPS")
+            emphasis += caps
+        added = {c for c in txt if not c.isalnum() and not c.isspace()} - set(src)
+        if "?" in added:
+            probs.append(f"segment {n}: '?' only where the script already asks a question")
+        bad = sorted(added - DELIVERY_PUNCT - {"?", "[", "]", "<", ">"})
+        if bad:
+            probs.append(f"segment {n}: only commas, full stops, an em dash or '...' may be added (got {' '.join(bad)})")
+        if txt.count("\u2014") - src.count("\u2014") > 1:
+            probs.append(f"segment {n}: at most one em dash per segment")
+        ellipses += txt.count("...") + txt.count("\u2026")
+        script_ellipses += src.count("...") + src.count("\u2026")
+    if len(emphasis) > MAX_EMPHASIS_PER_REEL:
+        probs.append(f"at most {MAX_EMPHASIS_PER_REEL} CAPS words per reel (got {', '.join(emphasis)})")
+    if ellipses - script_ellipses > 1:
+        probs.append("'...' at most once per reel")
+    spoken = " ".join(str(g.get("text", "")) for g in segs).replace("\u2019", "'")
+    for k, v in names.items():
+        if not isinstance(k, str) or not k.strip() or not re.search(rf"(?<!\w){re.escape(k.strip())}(?!\w)", spoken):
+            probs.append(f"names: '{k}' is not written that way in the script (use the script's exact spelling)")
+        if not isinstance(v, str) or not v.strip():
+            probs.append(f"names: '{k}' needs an IPA pronunciation")
+        elif re.search(r"[/\[\]<>]", v):
+            probs.append(f"names: '{k}': write the IPA without slashes or brackets")
+    return probs
