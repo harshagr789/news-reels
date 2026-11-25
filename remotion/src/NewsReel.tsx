@@ -464,20 +464,21 @@ const EndCard: React.FC<{brand: Brand}> = ({brand}) => {
 };
 
 // ------------------------------------------------------------------ audio
+// Same curve as newsreels/render.py music_gain (the ffmpeg renderer), so both engines mix alike.
 const MusicBed: React.FC<{t: Timeline}> = ({t}) => {
   const {fps} = useVideoConfig();
   const m = t.music!;
-  const ramp = 0.25;
+  const ramp = m.ramp ?? 0.25;
+  const tail = m.tail ?? 1.4;
   const vol = (frame: number) => {
     const s = frame / fps;
     let near = Infinity;
     for (const [a, b] of t.speech) {
       if (s >= a - 0.1 && s <= b + 0.1) { near = 0; break; }
-      near = Math.min(near, Math.abs(s - a), Math.abs(s - b));
+      near = Math.min(near, Math.abs(s - (a - 0.1)), Math.abs(s - (b + 0.1)));
     }
-    const k = near === 0 ? 0 : Math.min(1, near / ramp);
-    let v = m.duck + (m.volume - m.duck) * k;
-    if (s > t.narrationEnd) v = m.volume * 1.5;
+    let v = m.duck + (m.volume - m.duck) * Math.min(1, near / ramp);
+    if (s > t.narrationEnd) v = Math.max(v, m.volume) * (1 + (tail - 1) * Math.min(1, (s - t.narrationEnd) / 0.3));
     const fadeIn = Math.min(1, s / 0.4);
     const fadeOut = Math.min(1, Math.max(0, (t.duration - s) / 0.6));
     return v * fadeIn * fadeOut;

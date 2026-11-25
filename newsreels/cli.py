@@ -87,6 +87,7 @@ def cmd_render(a):
     engines = ["remotion", "ffmpeg"] if a.engine == "both" else [a.engine]
     for eng in engines:
         out = render.render_remotion(st) if eng == "remotion" else render.render_ffmpeg(st)
+        render.master_audio(out, log=lambda m: log(m, st.name))
         res = qc.run_qc(st, out)
         log(f"{eng}: {out} ok={res['ok']} issues={res['issues']}", st.name)
 

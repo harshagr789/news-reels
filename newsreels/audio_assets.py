@@ -164,6 +164,41 @@ def pick_music(theme: str, seed: str) -> tuple[Path, str]:
     return files[mood], f"generated:{mood}"
 
 
+def _ebur(path: Path) -> tuple[float | None, float | None]:
+    """Integrated loudness (LUFS) and true peak (dBTP) of an audio file, from ffmpeg's ebur128 summary."""
+    import re
+    import subprocess
+    p = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-vn", "-af", "ebur128=peak=true",
+                        "-f", "null", "-"], capture_output=True, text=True, errors="replace", timeout=300)
+    tail = p.stderr[p.stderr.rfind("Summary:"):] if "Summary:" in p.stderr else ""
+    i = re.search(r"I:\s+(-?[\d.]+) LUFS", tail)
+    tp = re.search(r"Peak:\s+(-?[\d.]+) dBFS", tail)
+    return (float(i.group(1)) if i else None), (float(tp.group(1)) if tp else None)
+
+
+def music_gain_db(lufs: float | None, peak: float | None, target: float, ceiling: float = -1.0) -> float:
+    """Gain that brings a track to the reference loudness without pushing its true peak over `ceiling`."""
+    if lufs is None or lufs < -60:
+        return 0.0
+    g = target - lufs
+    if peak is not None:
+        g = min(g, ceiling - peak)
+    return round(g, 2)
+
+
+def _stage_music(src: Path, dst: Path, target: float | None) -> float:
+    """Copy the music into the story as a 48 kHz WAV at the reference loudness (audio.music_lufs), so
+    music_volume/music_duck mean the same for every track and mood."""
+    import subprocess
+    if target is None:
+        shutil.copy2(src, dst)
+        return 0.0
+    g = music_gain_db(*_ebur(src), float(target))
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(src), "-vn", "-af", f"volume={g}dB", "-ar", str(SR),
+                    "-ac", "2", "-c:a", "pcm_s16le", str(dst)], check=True, capture_output=True, timeout=300)
+    return g
+
+
 def stage_audio(story_dir: Path, theme: str) -> dict:
     """Copy music and SFX into the story folder (Remotion serves files from there)."""
     s = load_settings()
@@ -172,9 +207,15 @@ def stage_audio(story_dir: Path, theme: str) -> dict:
     out = {}
     if s.get("audio.music", True):
         src, label = pick_music(theme, story_dir.name)
-        dst = ad / f"music{src.suffix.lower()}"
-        shutil.copy2(src, dst)
-        out["music"] = {"src": f"audio/{dst.name}", "label": label}
+        dst = ad / "music.wav"
+        target = s.get("audio.music_lufs", -16)
+        try:
+            gain = _stage_music(src, dst, target)
+        except Exception:  # noqa: BLE001 - an unmeasured bed is still a bed
+            dst = ad / f"music{src.suffix.lower()}"
+            shutil.copy2(src, dst)
+            gain = 0.0
+        out["music"] = {"src": f"audio/{dst.name}", "label": label, "gain_db": gain}
     if s.get("audio.sfx", True):
         files = ensure_generated()
         for k in ("whoosh", "pop"):

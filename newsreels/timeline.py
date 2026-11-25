@@ -657,7 +657,8 @@ def build_timeline(story: Story) -> dict:
         "audio": voice["audio"], "segments": segments, "shots": shots, "captions": captions, "visuals": visuals,
         "speech": speech_spans(ws),
         "music": ({"src": audio["music"]["src"], "label": audio["music"]["label"],
-                   "volume": float(s.get("audio.music_volume", 0.16)), "duck": float(s.get("audio.music_duck", 0.06))}
+                   "volume": float(s.get("audio.music_volume", 0.30)), "duck": float(s.get("audio.music_duck", 0.12)),
+                   "ramp": float(s.get("audio.music_ramp_s", 0.25)), "tail": float(s.get("audio.music_tail", 1.4))}
                   if audio.get("music") else None),
         "sfx": [{**x, "at": round(x["at"], 3), "volume": round(x["volume"] * sfx_scale, 3)} for x in sfx if x["at"] >= 0],
         "sourcesLine": ("Sources: " + ", ".join(outlets[:3]) if outlets and s.get("render.sources_on_screen", False)

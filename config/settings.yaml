@@ -320,12 +320,30 @@ gates:
 audio:
   music: true         # music bed under the voice, ducked while words are spoken
   music_dir: assets/music   # optional licensed tracks: assets/music/<theme>/*.mp3|wav (else a generated bed)
-  music_volume: 0.16  # bed level between phrases (0-1); ducked to music_duck under speech
-  music_duck: 0.06
+  music_lufs: -16     # every bed is staged at this loudness (true peak <= -1) so the volumes below mean the same
+                      # for any track/mood; null = copy the file as it is
+  # bed level between phrases (0-1) and under speech. Tuned by measurement (runs/_mixtest, 2026-11-26): after the
+  # master, music sits ~-27 LUFS in pauses and ~18.5 dB under the voice while words are spoken.
+  music_volume: 0.30
+  music_duck: 0.12
+  music_ramp_s: 0.25  # duck/unduck slope; ducked from 0.1 s before to 0.1 s after each speech span
+  music_tail: 1.4     # bed swells to this x music_volume under the closing card
   sfx: true           # small sound effects
   sfx_on_cuts: false  # whoosh on every cut (sounded harsh under the voice; off)
   sfx_on_end: false   # whoosh into the closing card
   sfx_volume: 0.25    # pop when a stat card lands
+  master:             # final two-pass EBU R128 loudnorm of the rendered reel (video copied, audio re-encoded)
+    enabled: true
+    lufs: -14         # integrated loudness target (Instagram/YouTube Shorts play around -14)
+    true_peak: -1.0   # dBTP ceiling
+    lra: 9            # raised to the reel's own range when wider, so the gain stays linear (no compression)
+    bitrate: 192k
+    sample_rate: 48000
+  qc:                 # QC warnings on the final mix (never failures)
+    lufs_tolerance: 1.0     # warn outside master.lufs +- this
+    max_true_peak: -0.5     # warn above this dBTP
+    min_voice_margin_db: 12 # warn when music+sfx sit less than this under the voice during speech
+    max_uncaptioned_s: 1.5  # warn when the voice-over speaks this long with no caption words (timing lost)
 
 brand:
   name: NewsBuddy
