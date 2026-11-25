@@ -284,6 +284,8 @@ def do_script(story: Story, log: Logger) -> dict:
     attempts, dur, editor_rounds, verdict = 0, None, 0, None
     while True:
         attempts += 1
+        # the scriptwriter may add footage itself with the `nr` media tools: check against the current index
+        ids = {m["id"]: m for m in media.media_index(story)} or ids
         errs, warns, sc = check_script(story, ids, bf)
         if not errs:
             # the gate passed; now check the real spoken length
@@ -312,6 +314,17 @@ def do_script(story: Story, log: Logger) -> dict:
         res = run_agent("The script check failed. Fix these problems in script.json and run `nr check-script` "
                         "until ok:\n- " + "\n- ".join(errs), cwd=story.dir, log=story.p("logs", "script.log"),
                         allow=allow, timeout_min=t, env=env, resume=res.session_id, name=f"script-fix-{attempts}")
+    if errs:
+        # picture rules make the scriptwriter try again, but never drop a story: once the rounds are used up
+        # they become warnings and the director (video stage) gets another go at the picture
+        e2, w2, sc2 = check_script(story, ids, bf, picture_blocking=False)
+        if not e2 and sc2 is not None:
+            log(f"script: picture rules still unmet after the fix rounds, kept as warnings: {'; '.join(errs[:2])}",
+                story.name)
+            errs, warns, sc = [], w2, sc2
+            dur = voice.measure(sc, story.p("audio", "cache"), story_theme(story.spec))
+            if not lo_s <= dur <= hi_s:
+                errs = [f"the narration takes {dur:.1f}s when spoken; it must be {lo_s:.0f}-{hi_s:.0f}s"]
     if errs:
         raise StageFailed("script not valid: " + "; ".join(errs[:4]))
     spoken = " ".join(g["text"] for g in sc["segments"])

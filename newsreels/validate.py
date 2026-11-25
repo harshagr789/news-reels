@@ -146,7 +146,8 @@ def _squash(t: str) -> str:
 
 
 # ------------------------------------------------------------------ script
-def check_script(story: Story, media_ids: set[str], bf: dict | None = None) -> tuple[list[str], list[str], dict | None]:
+def check_script(story: Story, media_ids: set[str], bf: dict | None = None,
+                 picture_blocking: bool = True) -> tuple[list[str], list[str], dict | None]:
     s = load_settings()
     p = story.p("script.json")
     sc = read_json(p)
@@ -236,16 +237,16 @@ def check_script(story: Story, media_ids: set[str], bf: dict | None = None) -> t
         distinct_real = [m for m in dict.fromkeys(ms) if m != "card"]
         if len(words(text)) >= 10 and len([m for m in info.values() if not m.get("blocked")]) >= 4 \
                 and len(distinct_real) < 2:
-            errs.append(f"{tag}: this segment runs over 3 seconds; give it 2-3 different media ids so the "
-                        "picture changes")
+            (errs if picture_blocking else warns).append(
+                f"{tag}: this segment runs over 3 seconds; give it 2-3 different media ids so the picture changes")
         for m in ms:
             if m != "card" and m not in info:
                 errs.append(f"{tag}: media {m!r} is not a media id from `nr media` (or 'card')")
             elif m != "card" and info[m].get("blocked"):
                 errs.append(f"{tag}: media {m!r} is a watermarked stock preview; pick another item")
         if g.get("role") == "hook" and ms and info.get(ms[0], {}).get("graphic"):
-            errs.append(f"{tag}: the hook's first shot is a screenshot/chart ({ms[0]}); open on a clip or a "
-                        "real photo")
+            (errs if picture_blocking else warns).append(
+                f"{tag}: the hook's first shot is a screenshot/chart ({ms[0]}); open on a clip or a real photo")
         if ms and ms[0] != "card" and ms[0] == prev_media:
             warns.append(f"{tag}: starts on the same media the previous segment ended on")
         prev_media = ms[-1] if ms else None
@@ -267,6 +268,8 @@ def check_script(story: Story, media_ids: set[str], bf: dict | None = None) -> t
         from .video import plan_context
         g_errs, g_warns = gates.split(gates.evaluate(gates.plan_from_script(sc), info, segs, d,
                                                      **plan_context(story)), blocking=SCRIPT_GATES)
+        if not picture_blocking:  # the fix rounds are used up: picture rules no longer cost the story
+            g_warns, g_errs = g_errs + g_warns, []
         errs += g_errs
         warns += g_warns
     return errs, warns, sc

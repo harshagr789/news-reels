@@ -226,3 +226,21 @@ def test_scout_needs_a_reason_to_care_and_enough_interest(tmp_path):
     assert not any(e.startswith("story 1") for e in errs)
     errs, warns, _ = check_stories(tmp_path, 4)  # fewer stories than reels: a warning, never padding
     assert "only 3 stories for 4 reels" in warns
+
+
+def test_picture_rules_never_drop_a_story_once_fix_rounds_are_used(story, monkeypatch):
+    from newsreels import validate
+    write_json(story.p("dossier.json"), {**_dossier(), "facts": [
+        {"id": "F1", "text": "Jio plans 1,600 satellites", "sources": ["a1", "a2"], "status": "confirmed"}]})
+    filler = "word " * 20
+    seg = lambda role, text, media: {"role": role, "text": text, "onscreen": "SHORT TEXT",  # noqa: E731
+                                     "facts": ["F1"] if role != "outro" else [], "media": media}
+    write_json(story.p("script.json"), {"segments": [
+        seg("hook", "Jio plans 1,600 satellites for India and the rest of the world soon.", ["m02", "m01"]), seg("beat", "More. " + filler + filler, ["m01", "m02"]),
+        seg("beat", "Detail. " + filler, ["m02", "m01"]), seg("outro", "Would you switch?", ["card"])], "plan": PLAN})
+    hook = "segment 1 (hook): m02 is generic b-roll under a line that describes the event; show the event itself (m01)"
+    monkeypatch.setattr(validate.gates, "split", lambda *a, **k: ([hook], []))
+    media = {"m01": {"graphic": True}, "m02": {}}
+    assert hook in check_script(story, media, BF)[0]
+    errs, warns, _ = check_script(story, media, BF, picture_blocking=False)
+    assert hook not in errs and hook in warns
