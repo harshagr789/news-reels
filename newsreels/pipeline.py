@@ -239,60 +239,27 @@ def run_editor(story: Story, log: Logger) -> dict | None:
         log("editor: no verdict written", story.name)
         return None
     scores = v.get("scores") or {}
-    bad_claims = _bad_claims(v)
+    bad_claims = [c for c in v.get("claims") or [] if str(c.get("verdict", "")).upper() != "SUPPORTED"]
     v["ok"] = bool(v.get("ok")) and not bad_claims and all(int(x) >= 4 for x in scores.values()
                                                             if isinstance(x, (int, float)))
     log(f"editor: {'ok' if v['ok'] else 'needs fixes'} {scores} ({len(bad_claims)} claim issue(s))", story.name)
     return v
 
 
-EDITOR_GATES = ("stake", "hook", "ending")  # each must score 4+ (see the reel-editor skill)
-
-
-def _bad_claims(v: dict) -> list:
-    return [c for c in v.get("claims") or [] if isinstance(c, dict)
-            and str(c.get("verdict", "")).upper() != "SUPPORTED"]
-
-
-def _verdict_rank(v: dict) -> tuple:
-    """Orders editor verdicts, higher is better: gates passed (clean claims, stake, hook, ending), then fewer
-    claim issues, then the score total."""
-    scores = {k: x for k, x in (v.get("scores") or {}).items() if isinstance(x, (int, float))}
-    bad = len(_bad_claims(v))
-    gates = (bad == 0) + sum(scores.get(k, 0) >= 4 for k in EDITOR_GATES)
-    return gates, -bad, sum(scores.values())
-
-
 def _editor_message(v: dict) -> str:
     lines = ["A senior news editor reviewed your script. Apply these fixes in script.json (only dossier facts; "
              "keep the length about the same), then run `nr check-script` until ok:"]
-    for c in _bad_claims(v):
-        lines.append(f"- segment {c.get('segment')}: {c.get('verdict')}: '{c.get('claim')}': {c.get('why')}")
+    for c in v.get("claims") or []:
+        if str(c.get("verdict", "")).upper() != "SUPPORTED":
+            lines.append(f"- segment {c.get('segment')}: {c.get('verdict')}: '{c.get('claim')}': {c.get('why')}")
     for f in v.get("fixes") or []:
         lines.append(f"- segment {f.get('segment')}: {f.get('problem')} -> {f.get('suggestion')}")
     low = {k: x for k, x in (v.get("scores") or {}).items() if isinstance(x, (int, float)) and x < 4}
     if low:
         lines.append(f"- weak scores to lift: {low}")
-    heard = v.get("listener") if isinstance(v.get("listener"), dict) else {}
-    if heard.get("lost") or heard.get("swipe") or not str(heard.get("why_me", "x")).strip():
-        lines.append(f"- a first-time listener heard: why it matters to me: '{heard.get('why_me') or 'nothing'}'; "
-                     f"lost at: {heard.get('lost') or 'nothing'}; would swipe at segment {heard.get('swipe') or '-'}")
     if v.get("better_hook"):
         lines.append(f"- a stronger hook to consider: {v['better_hook']}")
     return "\n".join(lines)
-
-
-def _restore_script(story: Story, data: bytes, ids: dict, bf: dict, lo_s: float, hi_s: float):
-    """Writes an earlier script version back to script.json and re-checks it (mechanical check and spoken length).
-    Returns (errors, warnings, script, seconds)."""
-    story.p("script.json").write_bytes(data)
-    errs, warns, sc = check_script(story, ids, bf)
-    dur = None
-    if not errs:
-        dur = voice.measure(sc, story.p("audio", "cache"), story_theme(story.spec))
-        if not lo_s <= dur <= hi_s:
-            errs = [f"the narration takes {dur:.1f}s when spoken; it must be {lo_s:.0f}-{hi_s:.0f}s"]
-    return errs, warns, sc, dur
 
 
 def do_script(story: Story, log: Logger) -> dict:
@@ -315,8 +282,6 @@ def do_script(story: Story, log: Logger) -> dict:
     from .brief import brief as _brief
     bf = _brief(story)
     attempts, dur, editor_rounds, verdict = 0, None, 0, None
-    prev = None  # script.json and its verdict before the latest editor-requested rewrite, until that is reviewed
-    kept = "final"
     while True:
         attempts += 1
         # the scriptwriter may add footage itself with the `nr` media tools: check against the current index
@@ -333,13 +298,11 @@ def do_script(story: Story, log: Logger) -> dict:
                         "numbers take long to say"]
             elif dur < lo_s:
                 errs = [f"the narration takes only {dur:.1f}s; it must be {lo_s:.0f}-{hi_s:.0f}s. Add your best "
-                        f"unused fact to reach about {int((lo_s + 2.5) * wps)} words (now {n})"]
+                        f"skipped fact to reach about {int((lo_s + 2.5) * wps)} words (now {n})"]
         if not errs and s.get("script.editor", True) and editor_rounds < int(s.get("script.editor_rounds", 2)):
             editor_rounds += 1
             verdict = run_editor(story, log)
-            prev = None
             if verdict and not verdict["ok"]:
-                prev = {"script": story.p("script.json").read_bytes(), "verdict": verdict}
                 attempts = 0
                 res = run_agent(_editor_message(verdict), cwd=story.dir, log=story.p("logs", "script.log"),
                                 allow=allow, timeout_min=t, env=env, resume=res.session_id,
@@ -362,52 +325,13 @@ def do_script(story: Story, log: Logger) -> dict:
             dur = voice.measure(sc, story.p("audio", "cache"), story_theme(story.spec))
             if not lo_s <= dur <= hi_s:
                 errs = [f"the narration takes {dur:.1f}s when spoken; it must be {lo_s:.0f}-{hi_s:.0f}s"]
-    if prev is not None:
-        # the last editor-requested rewrite has not been reviewed yet: one final review (no further rewrite), and
-        # if it is worse than the version before that rewrite, go back to that version. Never loop, never drop.
-        final = story.p("script.json").read_bytes() if story.p("script.json").exists() else None
-
-        def put_back_final():
-            if final is None:
-                story.p("script.json").unlink(missing_ok=True)
-            else:
-                story.p("script.json").write_bytes(final)
-
-        if errs:
-            e2, w2, sc2, d2 = _restore_script(story, prev["script"], ids, bf, lo_s, hi_s)
-            if not e2:
-                log(f"script: the last editor rewrite never passed the check ({errs[0][:100]}); "
-                    "kept the previous version", story.name)
-                story.p("script.rejected.json").write_bytes(final or b"")
-                errs, warns, sc, dur, verdict, kept = [], w2, sc2, d2, prev["verdict"], "previous"
-                write_json(story.p("edit.json"), verdict)
-            else:
-                put_back_final()
-        else:
-            editor_rounds += 1
-            v = run_editor(story, log)
-            verdict = v or {"ok": False, "scores": None}
-            if v is not None and not v["ok"] and _verdict_rank(v) < _verdict_rank(prev["verdict"]):
-                e2, w2, sc2, d2 = _restore_script(story, prev["script"], ids, bf, lo_s, hi_s)
-                if e2:
-                    put_back_final()
-                    log(f"script: final edit scored worse, but the previous version fails now ({e2[0][:100]}); "
-                        "kept the final version", story.name)
-                else:
-                    story.p("script.rejected.json").write_bytes(final or b"")
-                    write_json(story.p("edit.rejected.json"), v)
-                    warns, sc, dur, verdict, kept = w2, sc2, d2, prev["verdict"], "previous"
-                    write_json(story.p("edit.json"), verdict)
-            log(f"script: kept the {kept} version after the final editor review "
-                f"({'ok' if verdict['ok'] else 'not ok'}, scores {verdict.get('scores')})", story.name)
     if errs:
         raise StageFailed("script not valid: " + "; ".join(errs[:4]))
     spoken = " ".join(g["text"] for g in sc["segments"])
     out = {"words": len(spoken.split()), "segments": len(sc["segments"]), "spoken_s": round(dur, 1),
            "fix_rounds": attempts - 1, "close": bf.get("close_type"), "warnings": warns}
     if verdict:
-        out.update(editor_ok=verdict["ok"], editor_rounds=editor_rounds, editor_scores=verdict.get("scores"),
-                   kept=kept)
+        out.update(editor_ok=verdict["ok"], editor_rounds=editor_rounds, editor_scores=verdict.get("scores"))
     return out
 
 

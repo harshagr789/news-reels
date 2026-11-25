@@ -59,24 +59,10 @@ def recent_lines(story: Story, days: float = 7, n: int = 12) -> tuple[list[str],
     return hooks, outros
 
 
-def publish_at(story: Story) -> str:
-    """When the reel is expected to post, as an ISO timestamp in IST (+05:30): the run's start time, else now.
-    Endings compare their 'next' date with it."""
-    from datetime import datetime, timedelta, timezone
-    ist = timezone(timedelta(hours=5, minutes=30))
-    created = str((read_json(story.run_dir / "run.json", {}) or {}).get("created") or "")
-    try:
-        t = datetime.fromisoformat(created.replace("Z", "+00:00"))
-        t = t if t.tzinfo else t.replace(tzinfo=timezone.utc)
-    except ValueError:
-        t = datetime.now(timezone.utc)
-    return t.astimezone(ist).isoformat(timespec="seconds")
-
-
 def brief(story: Story) -> dict:
     from .timeline import _fresh
     spec = story.spec
     hooks, outros = recent_lines(story)
     return {"theme": story_theme(spec), "scout_angle": spec.get("angle", ""), "why_picked": spec.get("why_picked", ""),
             "fresh": _fresh(story, 48), "sensitive": is_sensitive(story), "close_type": close_type(story),
-            "publish_at": publish_at(story), "recent_hooks": hooks, "recent_outros": outros}
+            "recent_hooks": hooks, "recent_outros": outros}

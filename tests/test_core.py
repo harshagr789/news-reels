@@ -44,9 +44,7 @@ def test_caption_chunks_break_at_punctuation_and_segments():
 
 BF = {"close_type": "question", "fresh": False, "sensitive": False, "recent_hooks": [], "recent_outros": []}
 PLAN = {"angle": "Jio wants its own satellite network for India.", "viewer_stake": "F1: internet in villages",
-        "takeaway": "Jio wants satellite internet for Indian villages.", "stake_fact": "F1", "best_fact": "F1",
-        "hooks": [{"type": t, "text": t, "clear": 5, "interest": 4, "true": 5, "scroll": 4}
-                  for t in ("you", "twist", "plain")]}
+        "hooks": [{"text": "a"}, {"text": "b"}, {"text": "c"}], "skipped": []}
 
 
 def _article(d: Path, aid: str, url: str, text: str, quality="ok"):
@@ -102,7 +100,7 @@ def test_script_gate(story):
         {"id": "F2", "text": "Talks with ISRO began", "sources": ["a1"], "status": "single"}]})
     seg = lambda role, text, facts, media="m01", on="SHORT TEXT": {  # noqa: E731
         "role": role, "text": text, "onscreen": on, "facts": facts, "media": media}
-    filler = "More detail here. " * 7
+    filler = "word " * 20
     good = {"segments": [seg("hook", "Jio plans 1,600 satellites for India.", ["F1"]),
                          seg("beat", "Talks with ISRO began, reports say. " + filler, ["F2"], "m02"),
                          seg("beat", "More detail here. " + filler, ["F1"]),
@@ -140,7 +138,7 @@ def test_script_rules_for_rounding_media_lists_hook_and_stats(story):
         {"id": "F1", "text": "Jio plans 1,600 satellites", "sources": ["a1", "a2"], "status": "confirmed"},
         {"id": "F2", "text": "Nifty Bank hit a record 62,422", "sources": ["a1", "a2"], "status": "confirmed"}]})
     media = {"m01": {"graphic": True}, "m02": {}, "m03": {}}
-    filler = "More detail here. " * 7
+    filler = "word " * 20
     seg = lambda role, text, facts, media, **kw: {"role": role, "text": text, "onscreen": "SHORT TEXT",  # noqa: E731
                                                  "facts": facts, "media": media, **kw}
     good = {"segments": [seg("hook", "Jio plans 1,600 satellites for India.", ["F1"], ["m02", "m01"]),
@@ -234,7 +232,7 @@ def test_picture_rules_never_drop_a_story_once_fix_rounds_are_used(story, monkey
     from newsreels import validate
     write_json(story.p("dossier.json"), {**_dossier(), "facts": [
         {"id": "F1", "text": "Jio plans 1,600 satellites", "sources": ["a1", "a2"], "status": "confirmed"}]})
-    filler = "More detail here. " * 7
+    filler = "word " * 20
     seg = lambda role, text, media: {"role": role, "text": text, "onscreen": "SHORT TEXT",  # noqa: E731
                                      "facts": ["F1"] if role != "outro" else [], "media": media}
     write_json(story.p("script.json"), {"segments": [
