@@ -258,7 +258,9 @@ def run_qc(story: Story, reel: Path) -> dict:
     voice = read_json(story.p("audio", "words.json"), {}) or {}
     warnings = list(tl.get("warnings") or [])
     if voice.get("possibly_mispronounced"):
-        warnings.append("possibly mispronounced (add to config/pronunciations.yaml): "
+        table = ("config/pronunciations.elevenlabs.yaml" if voice.get("provider") == "elevenlabs"
+                 else "config/pronunciations.yaml")
+        warnings.append(f"possibly mispronounced (add to {table}): "
                         + ", ".join(dict.fromkeys(voice["possibly_mispronounced"])))
     audio_warn, audio_metrics = audio_checks(story, reel, tl, voice.get("words") or [], stats)
     warnings += audio_warn

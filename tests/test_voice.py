@@ -32,7 +32,7 @@ def sarvam(monkeypatch):
         secs = 0.5 + 0.05 * len(json["text"].split())
         return FakeResp(200, {"request_id": "r", "audios": [base64.b64encode(_wav(secs)).decode()]})
 
-    monkeypatch.setenv("SARVAM_API_KEY", "test-key")
+    monkeypatch.setattr(voice, "_sarvam_key", lambda: "test-key")
     monkeypatch.setattr(voice.requests, "post", post)
     monkeypatch.setattr(voice, "provider_order", lambda: ["sarvam", "edge", "sapi"])  # Sarvam as the narrator
 

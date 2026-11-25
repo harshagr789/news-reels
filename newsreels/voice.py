@@ -125,16 +125,23 @@ def take_seed(text: str, take: int = 0) -> int:
     return (base + take * 7919) % SEED_MAX
 
 
-def _elevenlabs_key() -> str:
-    key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
-    if not key and os.name == "nt":  # set with `setx` after this terminal started
+def _user_key(name: str) -> str:
+    """An API key: the user's saved value (latest `setx`, so a new key works in terminals opened before it was set),
+    else this process's environment."""
+    if os.name == "nt":
         try:
             import winreg
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
-                key = str(winreg.QueryValueEx(k, "ELEVENLABS_API_KEY")[0]).strip()
+                key = str(winreg.QueryValueEx(k, name)[0]).strip()
+            if key:
+                return key
         except OSError:
-            key = ""
-    return key
+            pass
+    return os.environ.get(name, "").strip()
+
+
+def _elevenlabs_key() -> str:
+    return _user_key("ELEVENLABS_API_KEY")
 
 
 def elevenlabs_take(text: str, cache_dir: Path, seed: int | None = None, script_id: str = "",
@@ -741,15 +748,7 @@ def _sarvam_request(text: str, cfg: dict, key: str) -> bytes:
 
 
 def _sarvam_key() -> str:
-    key = os.environ.get("SARVAM_API_KEY", "").strip()
-    if not key and os.name == "nt":  # set with `setx` after this terminal started
-        try:
-            import winreg
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
-                key = str(winreg.QueryValueEx(k, "SARVAM_API_KEY")[0]).strip()
-        except OSError:
-            key = ""
-    return key
+    return _user_key("SARVAM_API_KEY")
 
 
 def sarvam_segments(script: dict, cache_dir: Path, theme: str | None = None) -> list[Path]:
