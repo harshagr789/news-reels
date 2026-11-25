@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 from .state import Story
@@ -121,6 +122,40 @@ def _shot_quality(sh: dict, m: dict, d: float) -> dict:
     return q
 
 
+def _repeats(shots: list[dict], idx: dict[str, dict], dur: float) -> dict:
+    """Photos shown again later (after other shots), clip seconds that play more than once, and the media's
+    shot units (photo = 1, clip = 1 per 3 s) for comparison with the number of shots."""
+    seq, segs = [], {}
+    for j, sh in enumerate(shots):
+        mid = sh.get("media")
+        if not mid or mid == "card" or sh.get("kind") == "card":
+            continue
+        end = sh["end"] if j + 1 < len(shots) else dur
+        if sh.get("kind") == "video":
+            t0 = float(sh.get("trim") or 0)
+            segs.setdefault(mid, []).append((t0, t0 + max(0.0, end - sh["start"])))
+        seq.append(mid)
+    runs = [m for k, m in enumerate(seq) if k == 0 or seq[k - 1] != m]
+    photo = sum(n - 1 for m, n in Counter(runs).items() if (idx.get(m) or {}).get("kind") == "image")
+    replay = 0.0
+    for mid, iv in segs.items():
+        clip_len = float((idx.get(mid) or {}).get("duration") or 0) or 1e9
+        shown = sum(b - a for a, b in iv)  # what plays (a shot past the clip's end loops: that part repeats)
+        iv = sorted((a, min(b, clip_len)) for a, b in iv)
+        union, cur = 0.0, None
+        for a, b in iv:
+            if cur and a <= cur[1]:
+                cur = (cur[0], max(cur[1], b))
+            else:
+                union += (cur[1] - cur[0]) if cur else 0.0
+                cur = (a, b)
+        union += (cur[1] - cur[0]) if cur else 0.0
+        replay += max(0.0, shown - min(union, clip_len))
+    from .media import shot_units
+    usable = [m for m in idx.values() if not m.get("blocked") and not m.get("run_reuse")]
+    return {"photo_repeats": photo, "replayed_s": round(replay, 1), "units": shot_units(usable)}
+
+
 def score(timeline: dict, media: list[dict]) -> dict:
     from .reframe import STACK_H, cover_scale
     idx = {m["id"]: m for m in media}
@@ -158,7 +193,10 @@ def score(timeline: dict, media: list[dict]) -> dict:
         if j and shots[j - 1].get("media") == mid and sh.get("kind") == "image":
             repeats += 1
     first = shots[0] if shots else {}
+    rep = _repeats(shots, idx, dur)
     return {"shots": len(shots), "distinct": len(per), "video_share": round(video / dur, 3),
+            "photo_repeats": rep["photo_repeats"], "replayed_s": rep["replayed_s"],
+            "units": rep["units"],
             "top_share": round(max(per.values(), default=0.0) / dur, 3), "card_share": round(cards / dur, 3),
             "contain_share": round(contain / dur, 3), "stack_share": round(stack / dur, 3), "back_to_back": repeats,
             "faces_cut": tot["cut"], "faces_cut_p0": tot["cut_p0"], "clip_faces_cut": clip_cut,
@@ -243,6 +281,9 @@ def summary(res: dict[str, dict]) -> dict:
            "distinct": avg("distinct"), "top_share": avg("top_share"), "card_share": avg("card_share"),
            "contain_share": avg("contain_share"), "stack_share": avg("stack_share"),
            "back_to_back": tot("back_to_back"), "faces_cut": tot("faces_cut"), "faces_cut_p0": tot("faces_cut_p0"),
+           "photo_repeats": tot("photo_repeats"), "replayed_s": round(tot("replayed_s"), 1),
+           "reels_with_repeats": sum(r.get("photo_repeats", 0) > 0 or r.get("replayed_s", 0) > 0.5 for r in ok),
+           "units": avg("units"),
            "clip_faces_cut": tot("clip_faces_cut"), "over_2_5x": sum(r["max_upscale"] > 2.5 for r in ok),
            "weak_opening": sum(r["opening"] in ("card", "graphic") for r in ok)}
     samples = tot("subject_samples")

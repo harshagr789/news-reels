@@ -38,7 +38,7 @@ def test_long_segments_are_split_and_photos_cropped_to_the_subject(tmp_path):
     hook_shots = [s for s in tl["shots"] if s["seg"] == 0]
     assert len(hook_shots) >= 3                                       # ~8 s of hook -> several shots
     assert all(s["end"] - s["start"] <= 3.3 for s in tl["shots"][:-1])
-    assert {s["style"] for s in hook_shots} >= {"push", "punch"}       # same photo, different framing
+    assert len({s["media"] for s in hook_shots}) == len(hook_shots)   # no picture shown twice: unused items fill in
     assert hook_shots[0]["fit"] == "cover" and hook_shots[0]["pos"][0] > 0.7  # crop follows the face (right)
     assert hook_shots[0]["transition"] == "none" and hook_shots[1]["transition"] == "cut"
     outro = [s for s in tl["shots"] if s["seg"] == 1]
@@ -107,9 +107,9 @@ def test_repeated_photo_becomes_a_relevant_other_item_or_one_longer_shot():
                                                                        "blocked": True}}
     plan = [("m1", 0.0, 2.0, 0, 3), ("m1", 2.0, 4.0, 1, 3), ("m1", 4.0, 6.0, 2, 3)]
     out = timeline._vary(plan, media, "Bank shares dragged the market", [], {})
-    assert [p[0] for p in out] == ["m1", "m2", "m1"]          # relevant, unblocked alternate; never m3/m4
+    assert [p[0] for p in out] == ["m1", "m2", "m3"]          # unused items first (relevant first); never blocked m4
     merged = timeline._vary(plan[:2], {"m1": media["m1"]}, "Bank shares", [], {})
-    assert merged == [("m1", 0.0, 4.0, 0, 2)]                 # nothing relevant: one continuous move
+    assert merged == [("m1", 0.0, 4.0, 0, 2, None)]           # nothing else left: one continuous move
 
 
 def test_small_sources_are_not_blown_up_and_clips_are_framed_on_their_subject():
@@ -174,3 +174,17 @@ def test_small_speakers_in_clips_get_a_closer_crop_and_stats_avoid_faces():
     assert max(shot["zoom"]) * timeline._upscale(m) <= 2.5 + 1e-6       # never past the upscale cap
     assert timeline._variant({**m, "fs": []}, 0, 0, 3.0, 1)["zoom"][0] == 1.0
     assert timeline._has_face(m, shot) and not timeline._has_face(m, {"kind": "video", "fit": "contain"})
+
+
+def test_clips_continue_into_unseen_seconds_and_reuse_is_allowed_when_nothing_is_left():
+    media = {"c1": {"kind": "clip", "duration": 9, "shot": "Rocket launch"},
+             "p1": {"kind": "image", "shot": "Rocket on the pad"}}
+    cursor, uses = {}, {}
+    seg1 = timeline._vary([("c1", 0.0, 3.0, 0, 1)], media, "The rocket launch", [], uses, cursor=cursor)
+    seg2 = timeline._vary([("c1", 3.0, 6.0, 0, 1)], media, "The rocket launch", ["c1"], uses, cursor=cursor)
+    seg3 = timeline._vary([("c1", 6.0, 9.0, 0, 1)], media, "Rocket", ["c1"], uses, cursor=cursor)
+    assert [p[5] for p in seg1 + seg2 + seg3] == [0.0, 3.0, 6.0]          # later shots continue the clip
+    seg4 = timeline._vary([("c1", 9.0, 12.0, 0, 1)], media, "rocket", ["c1"], uses, cursor=cursor)
+    assert seg4[0][0] == "p1"                                             # used up: an unused item takes over
+    seg5 = timeline._vary([("p1", 12.0, 14.0, 0, 1)], media, "rocket", ["p1"], uses, cursor=cursor)
+    assert seg5[0][0] in ("p1", "c1")                                     # nothing new left: reuse, no error

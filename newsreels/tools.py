@@ -126,10 +126,18 @@ def cmd_media(a):
             row["before_event"] = True  # uploaded before the event: file footage, never the event itself
         if gates.is_dark(m):
             row["dark"] = True  # nothing in the frame is lit: never the opening shot
+        if m.get("run_reuse"):
+            row["in_other_reel"] = m["run_reuse"]  # another reel of this run shows it: use only if nothing else fits
         out.append(row)
-    emit({"media": out,
+    from .media import shot_units
+    fresh = [m for m in items if not m.get("blocked") and not m.get("run_reuse")]
+    emit({"media": out, "shot_units": shot_units(fresh),
           "note": "use these ids in script.json 'media' (a list of 1-3 per segment, in order); 'card' = text "
-                  "card. Items with graphic=true are screenshots/charts: not for the hook. `shows` = how well it "
+                  "card. Every photo should appear in ONE segment only and every clip should be used for "
+                  "different seconds each time (the timeline continues a clip where it stopped), so the reel never "
+                  "shows the same picture twice; `shot_units` = how many different ~3 s shots this media can fill. "
+                  "Reuse an item only when nothing unused fits. Items with graphic=true are screenshots/charts: "
+                  "not for the hook. `shows` = how well it "
                   "matches the story (exact = the event itself) and what it is; prefer exact items for the hook "
                   "and generic=true items only as background for context lines. before_event / dark items never "
                   "open the reel."})

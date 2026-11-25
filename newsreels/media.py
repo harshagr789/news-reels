@@ -76,13 +76,18 @@ VIDEO RULES:
    Creator/product videos cut to the presenter every few seconds: pick 3-6 s product-only windows, checked
    with `nr storyboard <url> --from a --to b --exact` (real frames of that window, not storyboard tiles).
    Clips that cut to a presenter, a studio or a split screen are rejected by the checker.
-5. Download only what you need: 6-15 s per clip, at most 6 `nr clip` downloads. YouTube blocks bursts, so
+5. Download only what you need: 6-15 s per clip, as many clips as the story needs (often 4-8; a long video may
+   give 2-4 separate moments - each `nr clip` call is its own item). YouTube blocks bursts, so
    work one request at a time; if a tool reports a bot check after its retries, move on to other sources.
 6. --why says what is visible and when it was filmed ("ANI: Modi and Shah flag off the train by video link,
    23 Nov"). Generic b-roll (markets, prices, buildings): pass --generic and start --why with "GENERIC:".
 {beat_note}
-TARGET: at least {min_items} distinct usable photos/clips: the event moment itself, a shot of each central person,
-and at least one video clip when footage of the event exists.
+TARGET - enough DIFFERENT pictures that no photo or clip has to be shown twice. A reel is 12-14 shots of about
+3 s. Count shot units: every photo is 1, every clip is 1 per {unit_s:.0f} s of usable footage (a 12 s clip = 4).
+Collect at least {target_units} units: the event moment itself, a shot of each central person, at least {min_clips} video
+clips when footage of the event exists, and the places/products involved. Time is not a constraint: keep going
+until the target is met; stop only when the sources are genuinely exhausted (say so in the finish summary).
+{run_used}
 
 STORY: {headline}
 SUMMARY: {summary}
@@ -167,8 +172,53 @@ def media_index(story: Story) -> list[dict]:
     _block_sources(items)
     media_check.apply_checks(story, items)
     media_check.dedupe(story, items)
+    _flag_run_reuse(story, items)
     write_json(story.p("media_index.json"), items)
     return items
+
+
+def shot_units(items: list[dict]) -> int:
+    """How many different ~3 s shots the items can fill: a photo is one, a clip one per `media.unit_s` seconds."""
+    unit = float(load_settings().get("media.unit_s", 3) or 3)
+    return sum(1 if x.get("kind") != "clip" else max(1, int(float(x.get("duration") or 0) // unit)) for x in items)
+
+
+def _file_key(p: Path) -> str | None:
+    """Content key of a media file (size + hash of its first MB): the same photo/clip saved by two stories."""
+    import hashlib
+    try:
+        with open(p, "rb") as fh:
+            return f"{p.stat().st_size}:{hashlib.md5(fh.read(1 << 20)).hexdigest()}"
+    except OSError:
+        return None
+
+
+def _run_used(story: Story) -> dict[str, str]:
+    """Content keys -> story folder of the media other reels of this run already put on screen (or kept)."""
+    used: dict[str, str] = {}
+    for d in sorted(story.run_dir.glob("stories/*")):
+        if d == story.dir or not d.is_dir():
+            continue
+        tl = read_json(d / "timeline.json", None)
+        shown = {sh.get("media") for sh in (tl or {}).get("shots", [])} if tl else None
+        for m in read_json(d / "media_index.json", []) or []:
+            if m.get("blocked") or (shown is not None and m.get("id") not in shown):
+                continue
+            k = _file_key(d / m["path"])
+            if k:
+                used.setdefault(k, d.name[3:43])
+    return used
+
+
+def _flag_run_reuse(story: Story, items: list[dict]) -> None:
+    """Items another reel of this run already uses are marked `run_reuse` (not blocked: they don't count towards
+    the media target, the planners prefer other material, and QC notes it)."""
+    used = _run_used(story)
+    for it in items:
+        it.pop("run_reuse", None)
+        k = _file_key(story.p(it["path"])) if used else None
+        if k and k in used:
+            it["run_reuse"] = used[k]
 
 
 def _image_origin(rights: str, source: str) -> str:
@@ -286,19 +336,32 @@ def assess(story: Story) -> tuple[list[str], list[str]]:
     f = media_folder(story)
     if not f:
         return ["No media folder exists: `nm start` was never run."], ["Start the story and collect media."]
-    # every kept item counts (non-official rights are flagged at QC), except blocked ones and duplicates
+    # every kept item counts (non-official rights are flagged at QC), except blocked ones, duplicates and items
+    # another reel of this run already shows
     usable = [x for x in items if not x.get("blocked")]
-    need = int(s.get("media.min_items", 6))
+    fresh = [x for x in usable if not x.get("run_reuse")]
     markets = beat_of(story) in (s.get("media.generic_beats") or ["markets"])
-    if len(usable) < need:
-        problems.append(f"Only {len(usable)} distinct usable photos/clips are kept; the reel needs at least {need}.")
+    target, units = int(s.get("media.target_units", 18)), shot_units(fresh)
+    short = units < target
+    if short:
+        problems.append(f"The kept media gives {units} different shots (each photo 1, each clip 1 per "
+                        f"{float(s.get('media.unit_s', 3)):.0f} s); the reel needs about {target} so that no picture "
+                        "is shown twice.")
+        asks.append("Add more DIFFERENT material: more moments from your best videos (several `nr clip` cuts of "
+                    "different seconds), other videos of the event, photos of each person and place involved, and "
+                    "the before/after or reaction. Time is not a constraint.")
     rejected = [f"{x['id']} ({x['blocked_why']}{': ' + x['check']['note'] if (x.get('check') or {}).get('note') else ''})"
                 for x in items if x.get("blocked_why")]
-    if rejected and len(usable) < need:
+    if rejected and short:
         asks.append("Not usable: " + "; ".join(rejected[:6]) + ". Replace them with different material, or re-clip "
                     "only the clean seconds the notes point to (`nr storyboard <url> --from a --to b --exact`).")
-    if sum(x["kind"] == "clip" for x in usable) < int(s.get("media.min_clips", 1)):
-        problems.append("No usable video clip yet.")
+    reused = [f"{x['id']} (in {x['run_reuse']})" for x in usable if x.get("run_reuse")]
+    if reused and short:
+        asks.append("Already shown by another reel of this run, so they don't count: " + "; ".join(reused[:6]) + ".")
+    need_clips = int(s.get("media.min_clips_generic", 1) if markets else s.get("media.min_clips", 3))
+    n_clips = sum(x["kind"] == "clip" for x in fresh)
+    if n_clips < need_clips:
+        problems.append(f"{n_clips} usable video clip(s); the reel needs at least {need_clips}.")
         if markets:
             asks.append("This is a markets/economy story: find generic but on-topic b-roll video (dealing room, "
                         "ticker board, exchange building, jewellery shop, fuel pump) on wire/news channels with "
@@ -336,7 +399,7 @@ def assess(story: Story) -> tuple[list[str], list[str]]:
             "the main person or the moment itself, a clip if possible") + ".")
     covered = " ".join(x["shot"].lower() for x in usable)
     missing = [sh for sh in d.get("shot_ideas", []) if not _overlap(sh, covered)]
-    if missing and len(usable) < need:
+    if missing and short:
         asks.append("Shots still uncovered: " + "; ".join(missing[:4]) + ". Try different, more visual queries.")
     if not (f / "manifest.json").exists():
         problems.append("`nm finish` was not called (run it with a summary).")
@@ -363,6 +426,21 @@ def _blocked_text() -> str:
     return str(s.get("sources.blocked_summary") or "re-uploads, AI-avatar channels, studio packages")
 
 
+def _run_used_text(story: Story) -> str:
+    """What other reels of this run already show, so the agent looks for different material."""
+    rows = []
+    for d in sorted(story.run_dir.glob("stories/*")):
+        if d == story.dir or not d.is_dir():
+            continue
+        for m in read_json(d / "media_index.json", []) or []:
+            if not m.get("blocked"):
+                rows.append(f"  - {m.get('shot', '')[:60]} ({m.get('credit', '')}) {m.get('source_url', '')[:90]}")
+    if not rows:
+        return ""
+    return ("OTHER REELS IN THIS RUN ALREADY SHOW these (do not use the same photos or clip seconds again; other "
+            "moments of the same video are fine):\n" + "\n".join(rows[:30]))
+
+
 def brief(story: Story) -> str:
     from .footage import beat_of, event_date
     s = load_settings()
@@ -378,7 +456,10 @@ def brief(story: Story) -> str:
     return MEDIA_PROMPT.format(
         beat=beat, channels=_channels_text(beat), blocked=_blocked_text(),
         beat_note=MARKETS_NOTE if beat in (s.get("media.generic_beats") or ["markets"]) else "",
-        min_items=int(s.get("media.min_items", 6)), event_date=ev.isoformat() if ev else "unknown",
+        target_units=int(s.get("media.target_units", 18)), unit_s=float(s.get("media.unit_s", 3)),
+        min_clips=int(s.get("media.min_clips_generic", 1) if beat in (s.get("media.generic_beats") or ["markets"])
+                      else s.get("media.min_clips", 3)),
+        run_used=_run_used_text(story), event_date=ev.isoformat() if ev else "unknown",
         headline=d.get("headline", story.spec.get("title", "")), summary=d.get("summary", ""),
         people=", ".join(ent.get("people", [])[:3]) or "-",
         orgs=", ".join((ent.get("organisations", []) + ent.get("products", []) + ent.get("places", []))[:6]) or "-",
@@ -389,6 +470,16 @@ def brief(story: Story) -> str:
 
 
 def run_media(story: Story, log) -> dict:
+    """The media stage, holding one of the machine-wide media places (`concurrency.media_machine`) so parallel
+    runs don't starve each other's agents into their time limits."""
+    from .footage import state_dir
+    from .util import slot_lock
+    n = int(load_settings().get("concurrency.media_machine", 4) or 4)
+    with slot_lock(state_dir(), "media", n, log=log):
+        return _run_media(story, log)
+
+
+def _run_media(story: Story, log) -> dict:
     """Run the media agent, supervise it (follow-ups for missing material), then let the checker agent label
     every item (wrong/stale/other-event items are blocked) and send one more follow-up if that left gaps."""
     from . import media_check
@@ -444,7 +535,8 @@ def run_media(story: Story, log) -> dict:
     shutil.rmtree(profile, ignore_errors=True)
     items = media_index(story)
     usable = [x for x in items if not x.get("blocked")]
-    return {"items": len(items), "usable": len(usable), "clips": sum(x["kind"] == "clip" for x in items),
+    return {"items": len(items), "usable": len(usable), "units": shot_units([x for x in usable if not x.get("run_reuse")]),
+            "clips": sum(x["kind"] == "clip" for x in items),
             "usable_clips": sum(x["kind"] == "clip" for x in usable),
             "extra": sum(x["id"].startswith("x") for x in items), "followups": rounds, "check": check,
             "open_problems": problems}

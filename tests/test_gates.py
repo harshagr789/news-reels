@@ -237,3 +237,18 @@ def test_rights_items_list_every_non_official_item_with_its_source():
     rows = rights_items(media, {"a.mp4", "b.jpg", "c.jpg"})
     assert [r["id"] for r in rows] == ["x01", "m02"]
     assert rows[0]["line"] == "Star Sports [news, clip 95-105s] https://youtu.be/x?t=95"
+
+
+def test_repeats_only_warn_and_point_at_unused_items():
+    info = {"p1": _m("image", "exact", "person", shot="Navneet Kaur portrait"),
+            "p2": _m("image", "exact", "action", shot="Deepika dribbles"),
+            "p3": _m("image", "related", "crowd", shot="Fans in the stands"),
+            "c1": _m("clip", "exact", "action", shot="India attack", duration=6)}
+    plan = _plan("p1", "p2", "p1", "c1", "c1", "c1", seg_of=[0, 1, 2, 3, 3, 3])
+    found = gates.evaluate(plan, info, SEGS, event=EV)
+    reps = [msg for c, lv, msg in found if c == "repeat"]
+    assert any("p1 is shown 2 times" in r and "p3" in r for r in reps)        # names the unused photo
+    assert any("c1 is a 6s clip" in r for r in reps)                          # 15 s of a 6 s clip replays
+    errs, warns = gates.split(found)
+    assert not [e for e in errs if "shown 2 times" in e or "plays twice" in e]  # never an error: no loops
+    assert any("shown 2 times" in w for w in warns)

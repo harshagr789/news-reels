@@ -5,6 +5,19 @@ from newsreels.state import Story
 from newsreels.util import write_json
 
 
+def _limits(monkeypatch, **over):
+    """Run media.assess with other targets (keys like media.target_units)."""
+    real = media.load_settings()
+
+    class S:
+        def get(self, k, d=None):
+            return over[k] if k in over else real.get(k, d)
+
+        def path(self, k):
+            return real.path(k)
+    monkeypatch.setattr(media, "load_settings", lambda *a, **k: S())
+
+
 def _story(tmp_path: Path, kept: list[dict], finished: bool = True, credits: list[str] | None = None) -> Story:
     d = tmp_path / "run" / "stories" / "01_x"
     f = d / "media" / "2026-11-17_x"
@@ -23,7 +36,8 @@ def _story(tmp_path: Path, kept: list[dict], finished: bool = True, credits: lis
     return Story(d)
 
 
-def test_third_party_photos_count_and_no_clip_demand_when_enough(tmp_path):
+def test_third_party_photos_count_and_no_clip_demand_when_enough(tmp_path, monkeypatch):
+    _limits(monkeypatch, **{"media.target_units": 8, "media.min_clips": 1})
     kept = [{"id": f"c{i}", "shot": "market", "why": "", "path": f"images/{i}.jpg", "rights": "third_party"}
             for i in range(6)]
     st = _story(tmp_path, kept)
@@ -46,14 +60,14 @@ def test_watermarked_stock_previews_are_blocked_but_keep_their_ids(tmp_path):
     assert [m["id"] for m in idx] == ["m01", "m02", "m03", "m04"]
     assert [m["blocked"] for m in idx] == [True, False, True, False]
     problems, _ = media.assess(st)
-    assert any("Only 2" in p for p in problems)  # blocked items don't count towards the reel
+    assert any("gives 2 different shots" in p for p in problems)  # blocked items don't count
 
 
 def test_too_little_media_asks_for_more(tmp_path):
     st = _story(tmp_path, [{"id": "c1", "shot": "a", "why": "", "path": "images/1.jpg", "rights": "official"}],
                 finished=False)
     problems, asks = media.assess(st)
-    assert any("Only 1" in p for p in problems) and any("finish" in p for p in problems)
+    assert any("gives 1 different shots" in p for p in problems) and any("finish" in p for p in problems)
     assert asks
 
 
@@ -75,3 +89,22 @@ def test_lost_work_state_falls_back_to_the_finished_manifest(tmp_path):
                                                              ("m02", "clip", "Trading floor")]
     assert idx[0]["why"] == "close-up of bullion" and idx[1]["path"].endswith("clips/01_mcx.mp4")
     assert idx[1]["duration"] == 8 and idx[1]["vertical"] is False
+
+
+def test_media_target_counts_shot_units_and_items_other_reels_already_show(tmp_path, monkeypatch):
+    _limits(monkeypatch, **{"media.target_units": 4, "media.min_clips": 0})
+    kept = [{"id": f"c{i}", "shot": "market", "why": "", "path": f"images/{i}.jpg", "rights": "third_party"}
+            for i in range(3)]
+    st = _story(tmp_path, kept)
+    f = st.dir / "media" / "2026-11-17_x"
+    for i in range(3):
+        (f / "images" / f"{i}.jpg").write_bytes(f"photo {i}".encode())
+    assert media.shot_units([{"kind": "image"}, {"kind": "clip", "duration": 12}, {"kind": "clip", "duration": 2}]) == 6
+    assert any("gives 3 different shots" in p for p in media.assess(st)[0])
+    other = st.run_dir / "stories" / "02_y"                                   # another reel of the run shows photo 0
+    (other / "media").mkdir(parents=True)
+    (other / "media" / "a.jpg").write_bytes(b"photo 0")
+    write_json(other / "media_index.json", [{"id": "m01", "kind": "image", "path": "media/a.jpg"}])
+    idx = media.media_index(st)
+    assert idx[0]["run_reuse"].startswith("y") and "run_reuse" not in idx[1] and not idx[0].get("blocked")
+    assert any("gives 2 different shots" in p for p in media.assess(st)[0])  # it no longer counts

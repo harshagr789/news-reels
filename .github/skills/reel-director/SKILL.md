@@ -94,6 +94,10 @@ Each of these is an error only when the media list has a better item; the messag
   a text card, a logo, a building, a chart/screen, a dark frame or `generic` b-roll.
 - **Variety:** at least 5 different items in the reel when 6 or more are usable (with fewer, all but
   one); no item on screen for more than 30% of the reel; buildings and logos together at most 30%.
+- **No repeats:** every shot shows something new. Give each photo ONE shot in the whole reel; a clip may
+  return later because the timeline continues it into seconds not yet shown, but not for longer in total than
+  the clip runs. Spend unused items before reusing anything (`in_other_reel` items last). Reuse only when
+  nothing unused fits - the check warns, it never fails, so don't loop on it.
 - **Motion:** when the list has a clip rated `exact` or `related`, the reel shows at least one clip.
 - **People:** when a line names a person and an item shows them (their name is in its `shot`), cut to that
   item on their name in that segment.

@@ -250,7 +250,8 @@ def _face_zoom(m: dict, t0: float, t1: float, target: float) -> float:
 
 
 def _variant(m: dict | None, v: int, n: int, dur: float, block: int, cap: float = 2.5,
-             contain_at: float = 3.2, stack_on: bool = True, face_target: float = 0.15) -> dict:
+             contain_at: float = 3.2, stack_on: bool = True, face_target: float = 0.15,
+             trim_at: float | None = None) -> dict:
     """Shot description for media `m`; v = which of `block` consecutive shots of the same item this is.
     `cap`: largest enlargement zooms may reach; `contain_at`: sources that would need more than this just to
     fill the frame are shown whole on a blurred backdrop instead; `stack_on`: allow split-screen two-shots
@@ -265,7 +266,8 @@ def _variant(m: dict | None, v: int, n: int, dur: float, block: int, cap: float 
     framed = bool(m.get("px"))
     if m["kind"] == "clip":
         clip_len = float(m.get("duration") or 8)
-        trim = _clean_trim(m, clip_len, dur, min(max(0.0, clip_len - dur), clip_len * v / max(1, block)))
+        trim = round(trim_at, 2) if trim_at is not None else \
+            _clean_trim(m, clip_len, dur, min(max(0.0, clip_len - dur), clip_len * v / max(1, block)))
         loop = clip_len - trim < dur
         vid = {**base, "kind": "video", "trim": trim, "loop": loop, "clipLen": clip_len}
         end = clip_len if loop else trim + dur
@@ -376,45 +378,84 @@ def _words(t: str) -> set[str]:
     return {w.rstrip("s") for w in re.findall(r"[a-z0-9]+", str(t).lower()) if len(w) > 3}
 
 
-def _alternate(media: dict, text: str, avoid: set[str], uses: dict[str, int], max_uses: int) -> str | None:
-    """Another usable item whose description shares words with what is being said; clips first, then the
-    least used. None when nothing relevant is left."""
+def _alternate(media: dict, text: str, avoid: set[str], uses: dict[str, int], max_uses: int = 1,
+               cursor: dict[str, float] | None = None, need: float = 0.0, relevant_only: bool = True) -> str | None:
+    """A not-yet-shown usable item for this moment: the most relevant to what is being said (words shared with
+    its description), clips first, items another reel of the run already uses last. With `relevant_only` the item
+    must share words with the line; otherwise any unused item of the story will do. Clips count as unused while
+    they have `need` seconds not yet on screen."""
     said = _words(text)
+    cursor = cursor or {}
     best, key = None, None
     for mid, m in media.items():
-        if mid in avoid or m.get("blocked") or uses.get(mid, 0) >= max_uses:
+        if mid in avoid or m.get("blocked") or m.get("kind") not in ("image", "clip"):
+            continue
+        if m["kind"] == "clip":
+            if cursor.get(mid, 0.0) + need > float(m.get("duration") or 0) + 0.05:
+                continue
+        elif uses.get(mid, 0) >= max_uses:
             continue
         overlap = len(said & _words(f"{m.get('shot', '')} {m.get('why', '')}"))
-        if not overlap:
+        if relevant_only and not overlap:
             continue
-        k = (overlap, m["kind"] == "clip", -uses.get(mid, 0))
+        k = (not m.get("run_reuse"), overlap, m["kind"] == "clip", -uses.get(mid, 0))
         if key is None or k > key:
             best, key = mid, k
     return best
 
 
 def _vary(plan: list[tuple], media: dict, text: str, prev: list[str], uses: dict[str, int],
-          max_uses: int = 2, max_still: float = 4.0) -> list[tuple]:
-    """No back-to-back re-zooms of one photo: the repeat becomes another relevant item, or (when nothing fits)
-    the two shots merge into one longer, continuous move. `prev` = media of the shots already placed."""
+          max_uses: int = 1, max_still: float = 4.0, cursor: dict[str, float] | None = None) -> list[tuple]:
+    """Every shot shows something new when the story has it: a photo already on screen becomes an unused item,
+    a clip continues into seconds not yet shown (`cursor`: seconds of each clip used so far in the reel) and
+    gives way to an unused item once its footage is used up. Reuse stays allowed when nothing new is left (a
+    repeated photo back to back merges into one longer, continuous move). Returns (media, start, end, variant,
+    block, trim) with trim = where a clip starts. `prev` = media of the shots already placed."""
+    cursor = {} if cursor is None else cursor
     out: list[tuple] = []
-    for mid, b0, b1, v, block in plan:
-        last = out[-1][0] if out else (prev[-1] if prev else None)
+
+    def place(mid, b0, b1, v, block):
         m = media.get(mid)
-        if mid == last and m and m["kind"] == "image":
-            recent = {x[0] for x in out[-2:]} | set(prev[-2:]) | {mid}
-            alt = _alternate(media, text, recent, uses, max_uses)
-            if alt:
-                out.append((alt, b0, b1, 0, 1))
-                uses[alt] = uses.get(alt, 0) + 1
-                continue
-            if out and b1 - out[-1][1] <= max_still:
-                p = out[-1]
-                out[-1] = (p[0], p[1], b1, p[3], max(1, p[4] - 1))
-                continue
+        trim = None
+        if m and m.get("kind") == "clip":
+            clip_len = float(m.get("duration") or 8)
+            pos = cursor.get(mid, 0.0)
+            if pos + (b1 - b0) > clip_len + 0.05:
+                pos = 0.0  # the footage is used up and nothing new is left: start it again
+            trim = _clean_trim(m, clip_len, b1 - b0, min(pos, max(0.0, clip_len - (b1 - b0))))
+            cursor[mid] = round(trim + (b1 - b0), 3)
+        last = out[-1][0] if out else (prev[-1] if prev else None)
         if mid != last:
             uses[mid] = uses.get(mid, 0) + 1
-        out.append((mid, b0, b1, v, block))
+        out.append((mid, b0, b1, v, block, trim))
+
+    for mid, b0, b1, v, block in plan:
+        m = media.get(mid)
+        last = out[-1][0] if out else (prev[-1] if prev else None)
+        need = b1 - b0
+        if not m or m.get("kind") not in ("image", "clip"):
+            out.append((mid, b0, b1, v, block, None))
+            continue
+        if m["kind"] == "clip":
+            fresh = cursor.get(mid, 0.0) + need <= float(m.get("duration") or 8) + 0.05
+        else:
+            fresh = uses.get(mid, 0) == 0
+        if fresh:
+            place(mid, b0, b1, v, block)
+            continue
+        recent = {x[0] for x in out[-2:]} | set(prev[-2:]) | {mid}
+        # the first shot of a block is the planner's pick for these words: swap it only for a relevant item;
+        # the extra shots a long stretch is split into may take any unused item of the story
+        alt = _alternate(media, text, recent, uses, max_uses, cursor, need, relevant_only=v == 0) or \
+            (_alternate(media, text, recent, uses, max_uses, cursor, need, relevant_only=False) if v else None)
+        if alt:
+            place(alt, b0, b1, 0, 1)
+            continue
+        if mid == last and m["kind"] == "image" and out and b1 - out[-1][1] <= max_still:
+            p = out[-1]
+            out[-1] = (p[0], p[1], b1, p[3], max(1, p[4] - 1), p[5])
+            continue
+        place(mid, b0, b1, v, block)
     return out
 
 
@@ -526,6 +567,7 @@ def build_timeline(story: Story) -> dict:
                                               else seg_starts[-1]))
     segments, shots, warnings = [], [], []
     uses: dict[str, int] = {}
+    clip_pos: dict[str, float] = {}  # seconds of each clip already on screen: later shots continue from there
     for i, g in enumerate(script["segments"]):
         start = seg_starts[i]
         end = seg_starts[i + 1] if i + 1 < len(seg_starts) else narration_end + 0.2
@@ -545,14 +587,15 @@ def build_timeline(story: Story) -> dict:
             plan = [(owner[j], bounds[j], bounds[j + 1], owner[:j].count(owner[j]), owner.count(owner[j]))
                     for j in range(k)]
         plan = _vary(plan, media, f"{g.get('onscreen', '')} {g['text']}", [sh["media"] for sh in shots], uses,
-                     max_uses=int(s.get("render.max_photo_uses", 2)),
-                     max_still=min(float(s.get("render.max_still_s", 4.0)), float(s.get("render.qc_max_shot_s", 4.0))))
-        for j, (mid, b0, b1, v, block) in enumerate(plan):
+                     max_uses=int(s.get("render.max_photo_uses", 1)),
+                     max_still=min(float(s.get("render.max_still_s", 4.0)), float(s.get("render.qc_max_shot_s", 4.0))),
+                     cursor=clip_pos)
+        for j, (mid, b0, b1, v, block, trim) in enumerate(plan):
             sh = _variant(media.get(mid) if mid != "card" else None, v, len(shots), b1 - b0, block,
                           cap=float(s.get("render.max_upscale", 2.5)),
                           contain_at=float(s.get("render.contain_upscale", 3.2)),
                           stack_on=bool(s.get("render.stack", True)),
-                          face_target=float(s.get("render.clip_face_height", 0.15)))
+                          face_target=float(s.get("render.clip_face_height", 0.15)), trim_at=trim)
             if sh.get("fit") == "contain" and isinstance(g.get("stat"), dict):
                 sh["compact"] = True  # keep the whole chart above the stat card
                 if sh.get("view"):

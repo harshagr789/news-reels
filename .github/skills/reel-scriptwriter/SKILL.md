@@ -233,10 +233,12 @@ about every 2-3 seconds, so give longer segments 2-3 items that show what the wo
 - `generic` items (dealing room, jewellery shop, a building) are background for context lines; never
   write a line that presents them as the event ("traders reacted today" over stock b-roll), and never put
   them under the hook when an item of the event exists.
-- Use clips for action, portraits when a person is named, and places for "where". Spread the items:
-  don't reuse the same item in neighbouring segments, and use as many different items as fit (aim for 5+
-  different ones). Use `"card"` only when nothing fits: a card in the hook or a beat fails the check
-  while photos or clips exist.
+- Use clips for action, portraits when a person is named, and places for "where". Never show the same
+  picture twice: give every photo to ONE segment only, and use as many different items as fit (aim for 10+
+  shots of different material; `nr media` reports `shot_units`, how many different ~3 s shots the media can
+  fill). A clip may appear in more than one segment: the timeline continues it into seconds not yet shown.
+  Reuse an item only when nothing unused fits (the check warns, it does not fail). Use `"card"` only when
+  nothing fits: a card in the hook or a beat fails the check while photos or clips exist.
 - The hook's `onscreen` becomes the cover headline: the news in 2-5 words, never only a date.
 - Footage may come from news agencies, channels or X posts; never mention the source of a picture in the
   narration or on screen (credits are handled elsewhere).

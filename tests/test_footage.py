@@ -255,14 +255,16 @@ def test_non_overlapping_cuts_of_one_video_are_not_duplicates(tmp_path):
     assert not idx["x02"].get("duplicate_of") and idx["x03"]["duplicate_of"] == "x01"
 
 
-def test_assess_asks_for_event_video_people_and_the_event_moment(tmp_path):
+def test_assess_asks_for_event_video_people_and_the_event_moment(tmp_path, monkeypatch):
+    from test_media import _limits
+    _limits(monkeypatch, **{"media.target_units": 6, "media.min_clips": 1})
     st = _story(tmp_path, dossier={"headline": "Modi and Balendra Shah flag off train", "event_date": "2026-11-23",
                                    "what_happened": "The two PMs flagged off the Saryu-Kamala Express.",
                                    "entities": {"people": ["Narendra Modi", "Balendra Shah"]}})
     _nm_folder(st, kept=[{"id": f"c{i}", "shot": "Narendra Modi portrait", "why": "", "path": f"images/0{i}.jpg"}
                          for i in range(6)])
     problems, asks = media.assess(st)
-    assert "No usable video clip yet." in problems and "Nothing shows Balendra Shah." in problems
+    assert "0 usable video clip(s); the reel needs at least 1." in problems and "Nothing shows Balendra Shah." in problems
     assert any("nr page-media" in a for a in asks) and any("Balendra Shah" in a for a in asks)
     _clip(st.p("media", "extra", "clips", "x01.mp4"), seed=1)
     _extra(st, _x("x01", "clip", "media/extra/clips/x01.mp4", shot="Balendra Shah at the flag-off"))
@@ -275,12 +277,14 @@ def test_assess_asks_for_event_video_people_and_the_event_moment(tmp_path):
     assert media.assess(st) == ([], [])
 
 
-def test_markets_stories_ask_for_generic_b_roll_not_event_footage(tmp_path):
+def test_markets_stories_ask_for_generic_b_roll_not_event_footage(tmp_path, monkeypatch):
+    from test_media import _limits
+    _limits(monkeypatch, **{"media.target_units": 6})
     st = _story(tmp_path, theme="finance", dossier={"headline": "Sensex falls 600 points", "event_date": "2026-11-23"})
     _nm_folder(st, kept=[{"id": f"c{i}", "shot": "BSE building", "why": "", "path": f"images/0{i}.jpg"}
                          for i in range(6)])
     problems, asks = media.assess(st)
-    assert problems == ["No usable video clip yet."] and "--generic" in asks[0]
+    assert problems == ["0 usable video clip(s); the reel needs at least 1."] and "--generic" in asks[0]
     assert "MARKETS/ECONOMY" in media.brief(st) and "Reuters" in media.brief(st)
     for m in media.media_index(st):
         media_check.set_label(st, m, "generic", "building", [], "none")

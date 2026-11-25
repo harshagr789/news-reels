@@ -409,6 +409,27 @@ def evaluate(plan: list[dict], info: dict[str, dict], segs: list[dict], dossier:
         if run > int(cfg("max_match_run")):
             add("montage", "warn", f"{run} match/event clips in a row that the voice does not talk about (to "
                 f"{r['end']:.0f}s) looks like a highlights package; cut to what is being said")
+    # -------- repeats: every shot should show something new. Warnings only: when the material runs out, reuse
+    # is allowed (nobody is sent round again for it)
+    spare = [k for k, m in usable.items() if k not in secs and not m.get("run_reuse")]
+    appear: dict[str, int] = {}
+    for r in runs:
+        if r["media"] in usable:
+            appear[r["media"]] = appear.get(r["media"], 0) + 1
+    hint = f"; show unused items instead ({_ids(spare)})" if spare else ""
+    for k, n in appear.items():
+        m = usable[k]
+        if m.get("kind") == "clip":
+            clip_len = float(m.get("duration") or 0)
+            if clip_len and secs.get(k, 0.0) > clip_len + 0.5:
+                add("repeat", "warn", f"{k} is a {clip_len:.0f}s clip on screen for {secs[k]:.0f}s, so some of its "
+                    f"footage plays twice{hint}")
+        elif n > 1:
+            add("repeat", "warn", f"{k} is shown {n} times{hint}")
+    for k in secs:
+        if (usable.get(k) or {}).get("run_reuse"):
+            add("repeat", "warn", f"{k} is also used in another reel of this run ({usable[k]['run_reuse']}); prefer "
+                "material of this story only")
     return out
 
 

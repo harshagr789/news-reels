@@ -209,3 +209,40 @@ def file_lock(path: Path, timeout: float = 600):
         yield
     finally:
         path.unlink(missing_ok=True)
+
+
+@contextmanager
+def slot_lock(folder: Path, name: str, slots: int, wait_s: float = 3 * 3600, log=None):
+    """One of `slots` machine-wide places (lock files folder/name.N.lock holding the owner's pid), so parallel
+    runs share heavy stages instead of all starving each other. A place whose owner is gone is taken over at
+    once. After `wait_s` without a free place the caller goes ahead anyway (never stuck)."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    start, mine, told = time.monotonic(), None, False
+    while mine is None:
+        for i in range(max(1, slots)):
+            p = folder / f"{name}.{i}.lock"
+            try:
+                fd = os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.write(fd, str(os.getpid()).encode())
+                os.close(fd)
+                mine = p
+                break
+            except FileExistsError:
+                try:
+                    if _lock_owner_gone(p):
+                        p.unlink(missing_ok=True)
+                except (FileNotFoundError, PermissionError):
+                    pass
+        if mine is None:
+            if time.monotonic() - start > wait_s:
+                break
+            if log and not told:
+                log(f"waiting for a free {name} slot ({slots} at a time on this machine)")
+                told = True
+            time.sleep(5)
+    try:
+        yield
+    finally:
+        if mine is not None:
+            mine.unlink(missing_ok=True)

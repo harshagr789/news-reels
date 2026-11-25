@@ -17,11 +17,12 @@ scout:
 agents:
   cli: copilot      # GitHub Copilot CLI, run non-interactively (copilot -p)
   model: null       # null = Copilot CLI default
-  timeout_min: {scout: 15, research: 25, media: 45, media_check: 10, script: 10, editor: 6, video: 8, review: 6}
+  timeout_min: {scout: 15, research: 25, media: 90, media_check: 10, script: 10, editor: 6, video: 8, review: 6}
 
 concurrency:        # how many stories may be in each stage at once
   research: 3
-  media: 2
+  media: 2            # per run
+  media_machine: 4    # media agents across all runs on this machine (parallel runs wait for a free one)
   voice: 2
   render: 2           # Remotion renders in parallel per run (each uses render.concurrency threads)
 
@@ -39,10 +40,12 @@ research:
   max_attempts: 2     # researcher runs per story before falling back to a reserve story
 
 media:
-  min_items: 6        # distinct usable photos + clips (blocked items and duplicates don't count)
-  min_clips: 1        # usable video clips; the supervisor asks for event footage (markets: generic b-roll)
+  target_units: 18    # shot units to collect so no picture repeats: photo = 1, clip = 1 per unit_s seconds (a reel is 12-14 shots)
+  unit_s: 3           # seconds of clip footage that make one shot
+  min_clips: 3        # usable video clips when footage of the event exists
+  min_clips_generic: 1   # markets/economy stories (generic b-roll)
   generic_beats: [markets]   # beats with no event footage: b-roll is labelled generic, no "exact" shot needed
-  max_followups: 2
+  max_followups: 4    # supervisor rounds until the target is met; a round that adds nothing ends it (never loops)
   max_static_share: 0.5   # once labelled: buildings + logos may be at most this share of usable items
   check: true         # a checker agent labels every item (relevance, category, problems); wrong ones are blocked
   blocked_domains:    # free previews from these stock sites carry watermarks: never used in a reel
@@ -251,7 +254,7 @@ render:
   max_shot_s: 3.2     # longer stretches are split into extra shots (other media, punch-ins, clip offsets)
   qc_max_shot_s: 4.0  # QC fails a reel with any shot longer than this
   max_still_s: 4.0    # a photo repeated back to back merges into one continuous shot up to this long
-  max_photo_uses: 2   # an item stands in for a repeated photo only while it has been shown fewer times than this
+  max_photo_uses: 1   # each photo is shown once; the timeline swaps a repeat for an unused item (reuse only when none is left)
   max_upscale: 2.5    # zooms stop where the source would be enlarged more than this (soft, blocky frames)
   contain_upscale: 3.2  # sources needing more than this just to fill 9:16 are shown whole on a blurred copy
   clip_face_height: 0.15  # clips: zoom in (within max_upscale) until the speaker's face is this share of the frame height
