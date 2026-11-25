@@ -379,7 +379,8 @@ def process_story(story: Story, log: Logger, sems: dict, start: str = "research"
                      str(s.get("brand")) + str(s.get("render")) + str(s.get("audio")) + story_theme(story.spec)
                      + str(video.cards_enabled(story))),
         "render": (lambda: do_render(story, log, engine), [story.p("timeline.json"), remotion_src,
-                                                           ROOT / "newsreels" / "render.py"], [], str(engine)),
+                                                           ROOT / "newsreels" / "render.py"], [],
+                   str(engine) + str(s.get("audio.master"))),
         "qc": (lambda: do_qc(story, log, review), [story.p("render")], [], str(review)),
     }
     stages = STORY_STAGES[STORY_STAGES.index(start):]

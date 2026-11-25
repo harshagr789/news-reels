@@ -46,7 +46,7 @@ it and takes the next reserve story, so a run still ends with the number of reel
 | video | yes (`reel-director`) | `nr narration/media/dossier/check-video` | `video.json` | the narration is fixed; the director picks what is on screen: every later shot cuts on a spoken `anchor` word, a long segment uses 2+ media, the hook opens on a clip or photo, the headline must add to the voice (number, date, who-is-who) and fails if it repeats the narration, on-screen numbers must match dossier facts. Picture gates (`newsreels/gates.py`, thresholds in `gates:`; the same checks run on the script's media lists, where the opening, cards, people, clip and accuracy rules block): open on a person, action or the event (not a card, logo, building, chart, dark frame or generic b-roll) when such an item exists; 5+ different items when 6+ are usable; no item over 30% of the reel; buildings/logos at most 30%; a clip when an `exact`/`related` one exists; a named person shown when an item of them exists; no plain card in the hook or a beat; no generic b-roll or pre-event `exact` footage under the hook; each stretch of non-official footage under 6 s, one outlet under half the reel when others have footage; a hook headline that is more than a date. Each is an error only when the index has a better item (the message names it). Animated text cards (list, timeline, price, explain) only when the story has `"cards": true` (`python -m newsreels cards <story>`; default `video.cards: false`). If the director fails after `video.max_attempts`, the reel uses the script's own plan (`video.rejected.json` keeps the attempt) |
 | timeline | no | | `timeline.json` | |
 | render | no | | `render/reel.mp4` (or `reel.ffmpeg.mp4`) | |
-| qc | reviewer | file view + write `render/review.json` | `render/*.qc.json`, `cover.jpg`, `captions.srt`, contact sheet | 15-28 s, 1080x1920, audio, < 0.5 s black, loudness ±3 LU, no shot over 4 s, hook not a screenshot, plus the picture gates on the built timeline: only clear defects fail (a blocked item on screen, a broken shot, `exact` footage uploaded before the event under the hook, a source enlarged over 4x); everything else is a `picture:` warning (variety, opening, faces cut by the crop, clip subject lost, enlargement over 3x, boxed share, dark footage, one outlet's share), with metrics under `picture`; `rights_to_review` lists every non-official item as "credit [origin, kind start-end] source link" (`rights_items` has the fields); the cover still shows the strongest shot (the opening shot unless another is clearly stronger), framed as in the reel; warnings for faces under text and possibly mispronounced words; other outlets' logos and an in-range length never fail the review (`qc.screen_review` drops such notes); the reviewer sees 1 frame per second plus the heard transcript; if the reviewer agent fails the reel, its notes go back to the scriptwriter once (`render.max_revisions`) and the earlier reel is kept as `reel.revN.mp4` |
+| qc | reviewer | file view + write `render/review.json` | `render/*.qc.json`, `cover.jpg`, `captions.srt`, contact sheet | 15-28 s, 1080x1920, audio, < 0.5 s black, loudness ±3 LU, audio warnings (`audio.qc`: loudness off the master target by > 1 LU, true peak > -0.5 dBTP, music less than 12 dB under the voice during speech, voice-over speech with no caption words for > 1.5 s; metrics under `audio`), no shot over 4 s, hook not a screenshot, plus the picture gates on the built timeline: only clear defects fail (a blocked item on screen, a broken shot, `exact` footage uploaded before the event under the hook, a source enlarged over 4x); everything else is a `picture:` warning (variety, opening, faces cut by the crop, clip subject lost, enlargement over 3x, boxed share, dark footage, one outlet's share), with metrics under `picture`; `rights_to_review` lists every non-official item as "credit [origin, kind start-end] source link" (`rights_items` has the fields); the cover still shows the strongest shot (the opening shot unless another is clearly stronger), framed as in the reel; warnings for faces under text and possibly mispronounced words; other outlets' logos and an in-range length never fail the review (`qc.screen_review` drops such notes); the reviewer sees 1 frame per second plus the heard transcript; if the reviewer agent fails the reel, its notes go back to the scriptwriter once (`render.max_revisions`) and the earlier reel is kept as `reel.revN.mp4` |
 
 Each stage stores a fingerprint of its inputs in `state.json`; re-running skips stages whose inputs
 did not change. Re-run one stage after a tweak:
@@ -193,14 +193,17 @@ and the **news-pipeline feeds**. Choose engines in `search.engines`.
 - **Sound:** a music bed under the voice, ducked while words are spoken, and a soft pop when a stat card
   lands (whooshes on cuts are off by default: `audio.sfx_on_cuts`). Licensed tracks in `assets/music/<theme>/`
   (or `assets/music/default/`) are used first; otherwise a bed is synthesised per mood (no licensing
-  questions; replace with real tracks for a more polished sound). See `audio.*` in settings.
+  questions; replace with real tracks for a more polished sound). Every bed is staged at `audio.music_lufs`
+  (-16) so `audio.music_volume`/`music_duck` (0.30/0.12) mean the same for any track: after the master the
+  music sits about -27 LUFS in pauses and ~18 dB under the voice while it speaks. See `audio.*` in settings.
 
 Engines:
 - **Remotion** (`remotion/src/NewsReel.tsx`, `Cover.tsx`). Preview with `cd remotion; npx remotion studio`.
   Remotion is free for individuals and companies with up to 3 employees; larger companies need a
   [company license](https://www.remotion.dev/license).
-- **ffmpeg** fallback (`render.py`): the same timeline with zoompan motion, ASS text, sidechain-ducked
-  music and SFX. Simpler, but needs only FFmpeg. `--engine both` renders both for comparison.
+- **ffmpeg** fallback (`render.py`): the same timeline with zoompan motion, ASS text, music ducked on the
+  same curve as Remotion (`render.music_gain`, from the timeline's speech spans) and SFX. Simpler, but needs
+  only FFmpeg. `--engine both` renders both for comparison.
 
 ## Voice
 
@@ -235,7 +238,9 @@ Engines:
 - **edge**: Microsoft Edge neural voices through `edge-tts` (free, online), with engine word timings.
 - **sapi**: offline Windows voice with estimated timings (last resort).
 
-The final mix is normalised to -14 LUFS.
+The voice-over is normalised to -14 LUFS, and every rendered reel (either engine) gets a final two-pass
+EBU R128 master (`audio.master`: -14 LUFS, -1 dBTP, linear gain, video stream copied, AAC 192k 48 kHz;
+`render/<reel>.master.json`). If the master fails the unmastered reel is kept and QC warns.
 
 ## Rights
 

@@ -25,11 +25,173 @@ def black_seconds(path: Path) -> float:
     return round(sum(float(x) for x in re.findall(r"black_duration:([\d.]+)", p.stderr)), 2)
 
 
+def loudness_stats(path: Path) -> dict:
+    """Integrated loudness (LUFS), loudness range (LU) and true peak (dBTP) from ffmpeg's ebur128 summary."""
+    p = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-vn", "-af", "ebur128=peak=true",
+                        "-f", "null", "-"], capture_output=True, text=True, errors="replace")
+    return parse_ebur128(p.stderr)
+
+
+def parse_ebur128(stderr: str) -> dict:
+    tail = stderr[stderr.rfind("Summary:"):] if "Summary:" in (stderr or "") else ""
+
+    def g(pat):
+        m = re.search(pat, tail, re.S)
+        return float(m.group(1)) if m else None
+    return {"I": g(r"I:\s+(-?[\d.]+) LUFS"), "LRA": g(r"LRA:\s+(-?[\d.]+) LU"), "TP": g(r"Peak:\s+(-?[\d.]+) dBFS")}
+
+
 def loudness(path: Path) -> float | None:
-    p = subprocess.run(["ffmpeg", "-v", "info", "-i", str(path), "-vn", "-af", "ebur128", "-f", "null", "-"],
-                       capture_output=True, text=True)
-    m = re.findall(r"I:\s+(-?[\d.]+) LUFS", p.stderr)
-    return float(m[-1]) if m else None
+    return loudness_stats(path)["I"]
+
+
+def silences(path: Path, noise_db: float = -40, min_s: float = 0.25) -> str:
+    p = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-vn", "-af",
+                        f"silencedetect=noise={noise_db}dB:d={min_s}", "-f", "null", "-"],
+                       capture_output=True, text=True, errors="replace")
+    return p.stderr
+
+
+def speech_from_silencedetect(stderr: str, duration: float) -> list[list[float]]:
+    """Where the voice-over is audible: the complement of silencedetect's silences within [0, duration]."""
+    st = [float(x) for x in re.findall(r"silence_start:\s*(-?[\d.]+)", stderr or "")]
+    en = [float(x) for x in re.findall(r"silence_end:\s*(-?[\d.]+)", stderr or "")]
+    quiet = [(max(0.0, a), en[i] if i < len(en) else duration) for i, a in enumerate(st)]
+    out, t = [], 0.0
+    for a, b in sorted(quiet):
+        if a > t:
+            out.append([round(t, 3), round(a, 3)])
+        t = max(t, b)
+    if t < duration:
+        out.append([round(t, 3), round(duration, 3)])
+    return [x for x in out if x[1] - x[0] > 0.02]
+
+
+def uncaptioned_speech(speech: list[list[float]], words: list[dict], pad: float = 0.3,
+                       min_s: float = 1.5, merge_gap: float = 1.0) -> list[list[float]]:
+    """Stretches where the voice is speaking but no caption word is timed (word timing lost or skipped)."""
+    cover: list[list[float]] = []
+    for w in sorted(words, key=lambda w: w["start"]):
+        a, b = float(w["start"]) - pad, float(w["end"]) + pad
+        if cover and a <= cover[-1][1]:
+            cover[-1][1] = max(cover[-1][1], b)
+        else:
+            cover.append([a, b])
+    out = []
+    for a, b in speech:
+        t = a
+        for c0, c1 in cover:
+            if c1 <= t or c0 >= b:
+                continue
+            if c0 > t:
+                out.append([t, c0])
+            t = max(t, c1)
+        if t < b:
+            out.append([t, b])
+    merged: list[list[float]] = []
+    for a, b in out:  # phrases of one lost sentence are split by short pauses: count them as one stretch
+        if merged and a - merged[-1][1] <= merge_gap:
+            merged[-1][1] = b
+        else:
+            merged.append([a, b])
+    return [[round(a, 2), round(b, 2)] for a, b in merged if b - a > min_s]
+
+
+# K-weighting (ITU-R BS.1770) at 48 kHz: shelf, then high-pass
+_KW = ("aresample=48000,biquad=b0=1.53512485958697:b1=-2.69169618940638:b2=1.19839281085285:a0=1:"
+       "a1=-1.69065929318241:a2=0.73248077421585,biquad=b0=1:b1=-2:b2=1:a0=1:a1=-1.99004745483398:"
+       "a2=0.99007225036621")
+
+
+def _decode_k(path: Path):
+    import numpy as np
+    pcm = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-vn", "-ac", "2", "-af", _KW, "-f", "f32le",
+                          "-"], capture_output=True, check=True, timeout=300).stdout
+    return np.frombuffer(pcm, np.float32).astype(np.float64).reshape(-1, 2).mean(1)
+
+
+def voice_margin(reel: Path, voice: Path, speech: list[list[float]], gaps: list[list[float]] | None = None) -> dict:
+    """How far music + SFX sit under the voice while it speaks. The voice-over track is removed from the reel by a
+    least-squares gain (both K-weighted, aligned by cross-correlation); what is left is the bed. Levels are
+    LUFS-like (ungated K-weighted power over the windows)."""
+    import numpy as np
+    sr = 48000
+    R, V = _decode_k(reel), _decode_k(voice)
+    n = len(R)
+    V = np.r_[V, np.zeros(max(0, n - len(V)))][:n]
+    L, M = min(n, sr * 8), int(0.1 * sr)
+    X = np.fft.irfft(np.fft.rfft(R[:L], 2 * L) * np.conj(np.fft.rfft(V[:L], 2 * L)))
+    lag = int(np.argmax(np.r_[X[-M:], X[:M]])) - M
+    V = np.r_[np.zeros(lag), V[:n - lag]] if lag >= 0 else np.r_[V[-lag:], np.zeros(-lag)]
+
+    def mask(spans):
+        m = np.zeros(n, bool)
+        for a, b in spans or []:
+            m[max(0, int(a * sr)):max(0, int(b * sr))] = True
+        return m
+
+    def lufs(x):
+        return round(float(-0.691 + 10 * np.log10(np.mean(x ** 2) + 1e-12) + 3.01), 1) if len(x) else None
+    sp = mask(speech)
+    if sp.sum() < sr // 2 or not np.dot(V[sp], V[sp]):
+        return {}
+    g = float(np.dot(R[sp], V[sp]) / np.dot(V[sp], V[sp]))
+    bed = R - g * V
+    out = {"lag_ms": round(lag / sr * 1000, 1), "voice_gain": round(g, 3), "voice_lufs": lufs(g * V[sp]),
+           "music_lufs_speech": lufs(bed[sp])}
+    out["margin_db"] = round(out["voice_lufs"] - out["music_lufs_speech"], 1)
+    gm = mask(gaps)
+    if gm.sum() > sr // 4:
+        out["music_lufs_gaps"] = lufs(bed[gm])
+    return out
+
+
+def mix_warnings(stats: dict, mix: dict, uncaptioned: list[list[float]], target: float, cfg: dict) -> list[str]:
+    """Advisory notes on the final mix: loudness off target, true peak too hot, music too close to the voice,
+    and speech nobody captioned."""
+    out = []
+    tol, tp_max = float(cfg.get("lufs_tolerance", 1.0)), float(cfg.get("max_true_peak", -0.5))
+    i, tp = stats.get("I"), stats.get("TP")
+    if i is not None and abs(i - target) > tol:
+        out.append(f"audio: loudness {i:.1f} LUFS, target {target:.0f} +-{tol:g} (was the master skipped?)")
+    if tp is not None and tp > tp_max:
+        out.append(f"audio: true peak {tp:.1f} dBTP above {tp_max:g} (may distort after the platform's encode)")
+    m = mix.get("margin_db")
+    g = mix.get("voice_gain")
+    if g is not None and not 0.5 <= g <= 3.0:
+        # the master is a gain of a few dB; anything else means the voice in the reel is not this voice-over
+        out.append(f"audio: the reel's voice does not line up with audio/voiceover.wav (fit {g:.2f}): dropped audio, "
+                   "a drifting mix or a stale voice-over")
+    elif m is not None and m < float(cfg.get("min_voice_margin_db", 12)):
+        out.append(f"audio: music sits only {m:.1f} dB under the voice while it speaks "
+                   f"(want >= {float(cfg.get('min_voice_margin_db', 12)):g}); lower audio.music_duck")
+    for a, b in uncaptioned:
+        out.append(f"audio: speech with no captions {a:.1f}-{b:.1f}s ({b - a:.1f}s): word timing lost there, "
+                   "music is not ducked and cuts may drift")
+    return out
+
+
+def audio_checks(story: Story, reel: Path, tl: dict, words: list[dict], stats: dict) -> tuple[list[str], dict]:
+    """The final-mix QC (warnings only): loudness/true peak, voice-over-music margin, uncaptioned speech."""
+    s = load_settings()
+    cfg = s.get("audio.qc") or {}
+    target = float(s.get("audio.master.lufs", s.get("voice.loudness_lufs", -14)))
+    metrics: dict = {"lufs": stats.get("I"), "true_peak": stats.get("TP"), "lra": stats.get("LRA")}
+    voice = story.p(tl["audio"]) if tl.get("audio") else None
+    speech, unc, mix = [], [], {}
+    try:
+        if voice and voice.exists():
+            vdur = float(probe(voice)["format"]["duration"])
+            speech = speech_from_silencedetect(silences(voice), vdur)
+            unc = uncaptioned_speech(speech, words, min_s=float(cfg.get("max_uncaptioned_s", 1.5)))
+            spans = tl.get("speech") or []
+            gaps = [[b0 + 0.1, a1 - 0.1] for (_, b0), (a1, _) in zip(spans, spans[1:]) if a1 - b0 >= 0.4]
+            mix = voice_margin(reel, voice, speech, gaps)
+    except Exception as e:  # noqa: BLE001 - a measurement problem is not a reel problem
+        metrics["error"] = str(e)[-200:]
+    metrics.update(mix)
+    metrics["uncaptioned"] = unc
+    return mix_warnings(stats, mix, unc, target, cfg), metrics
 
 
 def contact_sheet(path: Path, out: Path, duration: float, n: int = 8, cols: int = 4) -> Path:
@@ -80,8 +242,10 @@ def run_qc(story: Story, reel: Path) -> dict:
     black = black_seconds(reel)
     if black > 0.5:
         issues.append(f"{black}s of black frames")
-    lufs = loudness(reel)
-    if lufs is not None and abs(lufs - float(s.get("voice.loudness_lufs", -14))) > 3:
+    stats = loudness_stats(reel)
+    lufs = stats["I"]
+    target = float(s.get("audio.master.lufs", s.get("voice.loudness_lufs", -14)))
+    if lufs is not None and abs(lufs - target) > 3:
         issues.append(f"loudness {lufs} LUFS")
     shots = tl.get("shots") or []
     tail = tl["duration"] - tl.get("narrationEnd", tl["duration"])
@@ -96,6 +260,12 @@ def run_qc(story: Story, reel: Path) -> dict:
     if voice.get("possibly_mispronounced"):
         warnings.append("possibly mispronounced (add to config/pronunciations.yaml): "
                         + ", ".join(dict.fromkeys(voice["possibly_mispronounced"])))
+    audio_warn, audio_metrics = audio_checks(story, reel, tl, voice.get("words") or [], stats)
+    warnings += audio_warn
+    master = read_json(rd / f"{reel.stem}.master.json", {}) or {}
+    if master.get("error"):
+        warnings.append(f"audio: the final loudness master failed ({master['error'][:120]}); reel is unmastered")
+    audio_metrics["master"] = master or None
     contact_sheet(reel, rd / f"{reel.stem}.contact.jpg", dur)
     contact_sheet(reel, rd / f"{reel.stem}.1fps.jpg", dur, n=max(1, int(dur)), cols=8)
     media = read_json(story.p("media_index.json"), []) or []
@@ -116,7 +286,8 @@ def run_qc(story: Story, reel: Path) -> dict:
     (rd / "credits.txt").write_text("Images/video: " + ", ".join(credits) + "\n" if credits else "", encoding="utf-8")
     rights = rights_items(media, used)
     res = {"file": reel.name, "duration": round(dur, 2), "resolution": f"{v.get('width')}x{v.get('height')}",
-           "black_s": black, "lufs": lufs, "shots": len(shots), "longest_shot_s": max(lens) if lens else None,
+           "black_s": black, "lufs": lufs, "true_peak": stats["TP"], "audio": audio_metrics, "shots": len(shots),
+           "longest_shot_s": max(lens) if lens else None,
            "issues": issues, "ok": not issues, "warnings": warnings,
            "rights_to_review": [r["line"] for r in rights], "rights_items": rights, "picture": picture["metrics"],
            "music": (tl.get("music") or {}).get("label"), "voice": voice.get("voice"), "heard": voice.get("heard")}

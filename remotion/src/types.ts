@@ -61,7 +61,7 @@ export type Segment = {
 export type Word = {text: string; start: number; end: number};
 export type Caption = {start: number; end: number; seg: number; words: Word[]};
 export type Brand = {name: string; handle: string; accent: string; accent_text: string};
-export type Music = {src: string; volume: number; duck: number; label?: string};
+export type Music = {src: string; volume: number; duck: number; label?: string; ramp?: number; tail?: number};
 export type Sfx = {at: number; src: string; volume: number};
 
 export type VisualItem = {label: string; value?: string; sub?: string; muted?: boolean; at: number};
