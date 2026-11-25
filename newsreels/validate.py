@@ -187,7 +187,7 @@ def check_script(story: Story, media_ids: set[str], bf: dict | None = None,
     total = sum(len(words(g.get("text", ""))) for g in segs)
     lo, hi = int(s.get("script.min_words", 50)), int(s.get("script.max_words", 78))
     if not lo <= total <= hi:
-        errs.append(f"spoken text is {total} words; must be {lo}-{hi} for a 20-30 second reel")
+        errs.append(f"spoken text is {total} words; must be {lo}-{hi} for a 22-36 second reel")
     max_on = int(s.get("script.max_onscreen_words", 5))
     tol = float(s.get("script.approx_tolerance", 0.12))
     max_media = int(s.get("script.max_media_per_segment", 3))
