@@ -281,23 +281,24 @@ def do_script(story: Story, log: Logger) -> dict:
     lo_s, hi_s = float(s.get("script.min_voice_s", 17)), float(s.get("script.max_voice_s", 28.5))
     from .brief import brief as _brief
     bf = _brief(story)
-    attempts, dur, editor_rounds, verdict = 0, None, 0, None
+    attempts, dur, editor_rounds, verdict, kind = 0, None, 0, None, None
     while True:
         attempts += 1
         # the scriptwriter may add footage itself with the `nr` media tools: check against the current index
         ids = {m["id"]: m for m in media.media_index(story)} or ids
         errs, warns, sc = check_script(story, ids, bf)
         if not errs:
-            # the gate passed; now check the real spoken length
-            dur = voice.measure(sc, story.p("audio", "cache"), story_theme(story.spec))
+            # the gate passed; now check the spoken length (ElevenLabs: estimated from the text, no paid take)
+            dur, kind = voice.measure_ex(sc, story.p("audio", "cache"), story_theme(story.spec))
             n = sum(len(g["text"].split()) for g in sc["segments"])
             wps = n / max(dur, 1)
+            said = f"is estimated at {dur:.1f}s" if kind == "estimate" else f"takes {dur:.1f}s"
             if dur > hi_s:
-                errs = [f"the narration takes {dur:.1f}s when spoken; it must be under {hi_s:.0f}s. Cut it to about "
+                errs = [f"the narration {said} when spoken; it must be under {hi_s:.0f}s. Cut it to about "
                         f"{int(hi_s * 0.95 * wps)} words (now {n}): drop the weakest beat or shorten sentences; "
                         "numbers take long to say"]
             elif dur < lo_s:
-                errs = [f"the narration takes only {dur:.1f}s; it must be {lo_s:.0f}-{hi_s:.0f}s. Add your best "
+                errs = [f"the narration {said} only; it must be {lo_s:.0f}-{hi_s:.0f}s. Add your best "
                         f"skipped fact to reach about {int((lo_s + 2.5) * wps)} words (now {n})"]
         if not errs and s.get("script.editor", True) and editor_rounds < int(s.get("script.editor_rounds", 2)):
             editor_rounds += 1
@@ -322,14 +323,15 @@ def do_script(story: Story, log: Logger) -> dict:
             log(f"script: picture rules still unmet after the fix rounds, kept as warnings: {'; '.join(errs[:2])}",
                 story.name)
             errs, warns, sc = [], w2, sc2
-            dur = voice.measure(sc, story.p("audio", "cache"), story_theme(story.spec))
+            dur, kind = voice.measure_ex(sc, story.p("audio", "cache"), story_theme(story.spec))
             if not lo_s <= dur <= hi_s:
-                errs = [f"the narration takes {dur:.1f}s when spoken; it must be {lo_s:.0f}-{hi_s:.0f}s"]
+                errs = [f"the narration {'is estimated at' if kind == 'estimate' else 'takes'} {dur:.1f}s when "
+                        f"spoken; it must be {lo_s:.0f}-{hi_s:.0f}s"]
     if errs:
         raise StageFailed("script not valid: " + "; ".join(errs[:4]))
     spoken = " ".join(g["text"] for g in sc["segments"])
     out = {"words": len(spoken.split()), "segments": len(sc["segments"]), "spoken_s": round(dur, 1),
-           "fix_rounds": attempts - 1, "close": bf.get("close_type"), "warnings": warns}
+           "spoken_s_from": kind, "fix_rounds": attempts - 1, "close": bf.get("close_type"), "warnings": warns}
     if verdict:
         out.update(editor_ok=verdict["ok"], editor_rounds=editor_rounds, editor_scores=verdict.get("scores"))
     return out

@@ -167,7 +167,7 @@ same first two words as any line in `brief.recent_hooks`. Don't open with a ques
 ## Length and segments
 
 - **Length:** 55-80 spoken words (about 22-30 seconds at a natural pace); 2-4 beats. The pipeline
-  measures the real voice-over and sends the script back if it is under 21 or over 32 seconds. Use the
+  measures the real voice-over and sends the script back if it is under 21 or over 31 seconds. Use the
   room to explain, not to add more facts.
 - **onscreen:** 2-5 words (outro up to 6), headline style. It must ADD to the narration (the number,
   the date, the who-vs-who, the plain meaning of a term), not repeat its words. No full sentences, no

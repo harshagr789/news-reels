@@ -207,7 +207,18 @@ Engines:
 `voice.provider` picks the narrator; if it fails (no key, no credits, outage) the pipeline falls back to
 `voice.fallback` and records why in the voice stage result and `audio/words.json`.
 
-- **sarvam** (default): Sarvam AI **Bulbul** (`bulbul:v4-flash`, ₹1 per 1,000 characters, about ₹0.5 per
+- **elevenlabs** (current): `eleven_v4` with the Adarsh voice (~160 wpm), one take per reel through
+  `/with-timestamps` (`setx ELEVENLABS_API_KEY "<key>"`). Takes are cached in `audio/cache/` by voice, model,
+  settings, seed and exact text. Word timing comes from the engine's character alignment, mapped back to the
+  script's words, snapped to the words Whisper hears within 0.7 s (v4's alignment runs late in places).
+  The text sent is `speakable()` (287/6 -> "287 for 6", ₹500 crore -> "500 crore rupees", FY26, Q3, dates,
+  "India A" -> "India-A"; the em dash stays) plus `config/pronunciations.elevenlabs.yaml` (aliases; IPA
+  names sent inline as `/.../`, v4 only). When `audio/delivery.json` (the director's performance text) matches
+  the script, its text and tone tag are used. A listening check (Whisper prompted with the script's names,
+  silences in the audio) writes `qa` to `words.json` and makes one more take with another seed when a name is
+  misheard, a mid-sentence pause is over 0.6 s or the read is under 135 wpm (`voice.qa`). The script length
+  check does not pay for takes: it estimates the length from the text (`voice.elevenlabs.estimate`).
+- **sarvam**: Sarvam AI **Bulbul** (`bulbul:v4-flash`, ₹1 per 1,000 characters, about ₹0.5 per
   reel; Indian-English voices). Each script segment is one request, cached in `audio/cache/`, so the
   script's length check and the voice stage pay once and scene cuts land exactly between segments.
   Sarvam's API returns no word timings, so words are timed inside each segment by **faster-whisper**

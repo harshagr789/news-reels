@@ -1,0 +1,30 @@
+# Pronunciations for ElevenLabs only (voice.elevenlabs.pronunciations). Other engines use pronunciations.yaml.
+# Applied to the text sent to the voice; captions and on-screen text keep the script's spelling.
+# Keys are matched as whole words, case-sensitively ("Raheja's" too).
+#
+# aliases: a different spelling, works on every ElevenLabs model. Do NOT spell initialisms letter by letter
+#          ("C E O" made Eleven read "See EO" with a break); v4 says CEO, IPO, GDP, BCCI right as written.
+# ipa:     IPA without slashes, sent inline as /.../ - read only by eleven_v4 (verified with Adarsh: no slashes
+#          spoken, "Raheja" heard). Other models ignore this list and say the written name. Per-story names come
+#          from the director's audio/delivery.json and win over this list.
+aliases:
+  ICRA: Ikra
+  CRISIL: Krisil
+  SEBI: Sebi
+  ISRO: Isro
+  NASA: Nasa
+ipa:
+  Raheja: rəˈheːdʒɑː
+  Javokhir: dʒɑvɔˈxiːr
+  Tilak: ˈtɪlək
+  Varma: ˈvərmɑː
+  Akhilesh: əˈkʰɪleːʃ
+  Gurugram: ˈɡʊrʊɡrɑːm
+  Nadella: nəˈdɛlə
+  Axar: ˈəkʃər
+  Arshdeep: ˈərʃdiːp
+  Verstappen: vərˈstæpən
+  Huang: hwɑːŋ
+  Geojit: ˈdʒiːoʊdʒɪt
+  Skyroot: ˈskaɪruːt
+  Colette: kɒˈlɛt

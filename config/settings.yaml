@@ -175,8 +175,8 @@ sources:
 script:
   min_words: 55       # 22-32 s of narration at a natural pace (~140-160 words per minute)
   max_words: 82
-  min_voice_s: 21     # measured narration length (the script is sent back until it fits)
-  max_voice_s: 36     # natural narrators (ElevenLabs ~2 words/s) need the room; Instagram API caps reels at ~40 s
+  min_voice_s: 21     # narration length (ElevenLabs: estimated from the text until a take exists)
+  max_voice_s: 31     # ~150-165 wpm voice: 55-80 words; reels end 1.6 s after the narration
   max_hook_words: 18
   max_onscreen_words: 5
   min_beats: 2
@@ -212,14 +212,35 @@ voice:
   provider: elevenlabs  # elevenlabs (needs ELEVENLABS_API_KEY) | kokoro (local, free) | sarvam | edge | sapi
   fallback: kokoro    # used when the provider fails (no key, no credits); null = only sapi
   loudness_lufs: -14
-  elevenlabs:         # https://elevenlabs.io/docs/api-reference/text-to-speech/convert
+  elevenlabs:         # https://elevenlabs.io/docs/api-reference/text-to-speech/convert-with-timestamps
     voice_id: eUKPwd15VeaPJ9bDZ6iM   # Adarsh - Calm, Captivating and Versatile (Indian English, male)
     voice_name: Adarsh - Calm, Captivating and Versatile
-    model: eleven_multilingual_v2
-    stability: 0.5
+    # eleven_v4: ~160 wpm, livelier pitch, audio tags + inline IPA, only stability/similarity.
+    # eleven_multilingual_v2 = the previous voice (~121 wpm, flat); style/speed are sent only to v2-type models.
+    model: eleven_v4
+    stability: 0.45                 # lower = livelier, higher = steadier
     similarity_boost: 0.75
-    style: 0.0
-    speed: 1.0
+    style: 0.0                      # v2 only
+    speed: 1.0                      # v2 only
+    output_format: mp3_44100_128
+    pronunciations: config/pronunciations.elevenlabs.yaml   # aliases (all models) + IPA (v4 only)
+    tone_tags:                      # delivery.json "tone" -> tag put once at the start (v3/v4 only, not spoken)
+      serious: "[serious]"
+      upbeat: "[upbeat]"
+      urgent: "[urgent]"
+      warm: "[warm]"
+      neutral: ""
+    estimate:                       # script-length check without paying for a take: words / wps + pauses
+      eleven_v4: {wps: 2.9, sentence_pause_s: 0.45, comma_pause_s: 0.12}
+      eleven_multilingual_v2: {wps: 2.43, sentence_pause_s: 0.95, comma_pause_s: 0.45}
+  qa:                 # listening check after the ElevenLabs take (warnings; at most one more take)
+    retry: true                     # one more take with another seed when a name is misheard, a mid-sentence
+    min_wpm: 135                    # pause is too long or the read is slow; the better take is kept
+    max_mid_pause_s: 0.6
+    mid_pause_s: 0.35               # gaps longer than this inside a phrase are listed
+    name_match: 0.8                 # how close Whisper's spelling of a name must be
+    refine_timing: true             # v4's character timing runs up to ~0.6 s late in places: words Whisper hears
+    refine_window_s: 0.7            # the same within this many seconds snap to the heard start
   kokoro:             # https://github.com/thewh1teagle/kokoro-onnx; samples: runs/_voices/2026-11-20_kokoro/
     model: assets/tts/kokoro/kokoro-v1.0.onnx
     voices: assets/tts/kokoro/voices-v1.0.bin
@@ -238,11 +259,11 @@ voice:
   edge:
     voice: en-IN-NeerjaExpressiveNeural
     rate: "+0%"
-  pronunciations: config/pronunciations.yaml   # respellings applied to the TTS input only (captions keep the script)
+  pronunciations: config/pronunciations.yaml   # respellings for the other engines (ElevenLabs: elevenlabs.pronunciations)
   heard_ok:           # names the recogniser hears differently although the voice says them right
     Jio: [geo, gio]
   timing: whisper     # word timing for Sarvam audio: whisper (faster-whisper, better on Indian English) | vosk
-  whisper_model: small.en
+  whisper_model: small.en   # also the listening check of ElevenLabs takes (ElevenLabs times the words itself)
   vosk_model: null    # fallback timing; default finds or downloads vosk-model-small-en-us-0.15
 
 render:
