@@ -162,7 +162,8 @@ Gold hooks (each won 3 of 3 blind judges):
 - **Once:** credit each originator in the first sentence that carries its claim, then carry on.
 - **Any other `single` or `disputed` fact** not covered by its originator takes "reportedly" ("He is
   reportedly 23."); `nr check-script` fails a segment citing one with neither. Confirmed public outcomes
-  (scores, results, verdicts, dates, schedules) need no credit.
+  (scores, results, verdicts, dates, schedules) and explainers of a term or procedure ("a non-bailable warrant
+  directs police to arrest him") need no credit.
 - **Outlets:** name a news outlet only when it originated the claim: its own tests or investigation ("In
   Reuters tests, ..."), a leak or rumour ("Bloomberg's Mark Gurman reports"), a number outlets disagree on,
   or when it alone reports a consequential story. Never for public facts, explainers or another body's work

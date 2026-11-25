@@ -51,6 +51,22 @@ def test_reportedly_credits_a_single_source_fact_and_per_or_expected_do_not(stor
         assert hint and "reportedly" in hint[0] and "according to Reuters" not in hint[0]
 
 
+def test_single_source_explainer_needs_no_credit(story):
+    segs = _segs()
+    segs[1]["text"] = "That warrant directs police to arrest him and bring him to court. " + FILLER
+    explained = {"id": "F2", "status": "single", "sources": ["a1"],
+                 "text": "Business Standard explains that a non-bailable warrant directs police to arrest a person"}
+    errs, _ = _check(story, segs, facts=[FACTS[0], explained])
+    assert not [e for e in errs if "attribute it once" in e]
+    restated = {**explained, "text": "A non-bailable warrant directs police to arrest a person and produce them"}
+    dossier = {"explainers": {"non-bailable warrant": "A court order directing police to arrest a person and "
+                                                      "bring them before court"}}
+    errs, _ = _check(story, segs, facts=[FACTS[0], restated], dossier=dossier)
+    assert not [e for e in errs if "attribute it once" in e]
+    errs, _ = _check(story, segs, facts=[FACTS[0], restated])
+    assert [e for e in errs if "attribute it once" in e]
+
+
 def test_unknown_fact_id_is_reported_not_raised(story):
     segs = _segs()
     segs[1]["facts"] = ["F2", "F99"]

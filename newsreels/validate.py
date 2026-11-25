@@ -264,7 +264,8 @@ def check_script(story: Story, media_ids: set[str], bf: dict | None = None,
             seen_nums |= nums
             reel_nums |= {n for n in nums if float(n) >= 11}
         warns += [f"{tag}: {x}" for x in long_number_problems(text_n)]
-        weak = [f for f in valid if facts[f].get("status") in ("single", "disputed")]
+        weak = [f for f in valid if facts[f].get("status") in ("single", "disputed")
+                and not is_explainer(facts[f], d.get("explainers"))]
         weak_srcs = {src for f in weak for src in facts[f].get("sources") or []}
         spoken_outlets = named_outlets(text, names)
         if ATTRIBUTION.search(text) or named_outlets(text, credit_names):
@@ -511,6 +512,27 @@ def content_words(text: str) -> set[str]:
 def states_fact(surface: str, fact_text: str, min_shared: int = 2) -> bool:
     return len(content_words(surface) & content_words(fact_text)) >= min_shared \
         or bool(numbers_in(surface) & numbers_in(fact_text))
+
+
+EXPLAINS = re.compile(r"\b(explains?|explained|defines?|defined)\b", re.I)
+
+
+def is_explainer(fact: dict, explainers=None) -> bool:
+    """A fact that explains a term or procedure ("Business Standard explains that a non-bailable warrant directs
+    police to ..."), or restates one of the dossier's `explainers`, is not a claim: it needs no credit even when
+    only one source carries it."""
+    text = str(fact.get("text", ""))
+    if EXPLAINS.search(text):
+        return True
+    fw = content_words(text)
+    items = explainers.items() if isinstance(explainers, dict) else \
+        [("", v) for v in explainers] if isinstance(explainers, list) else []
+    for term, v in items:
+        ew = content_words(str(v.get("text", "") if isinstance(v, dict) else v))
+        need = 0.4 if term and str(term).lower() in text.lower() else 0.6
+        if len(ew) >= 4 and len(ew & fw) / len(ew) >= need:
+            return True
+    return False
 
 
 def strip_initials(text: str, allowed: set[str]) -> str:
