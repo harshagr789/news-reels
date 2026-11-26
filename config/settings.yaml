@@ -273,6 +273,9 @@ render:
   engine: remotion    # remotion | ffmpeg
   fallback: ffmpeg    # used when the main engine fails; null to disable
   style: plain        # plain: calm sentence-case text, phrase captions | bold: big uppercase headline boxes, word-by-word captions
+  caption_style: clean  # clean: Libre Franklin 52 px, white with a dark outline, no box; bottom edge at y=1540, above the
+                        # head when a face reaches that low, 80 px under letterboxed pictures, a soft dark backing only
+                        # on dark cluttered picture (newsreels/captions.py) | classic: each style's own captions
   credits: false      # show photo credits on screen (credits are always written to credits.txt next to the reel)
   sources_on_screen: false   # "Sources: ..." line on the closing segment (the dossier keeps every source)
   cut_punch: 1.015    # zoom bump when a hard cut lands (1 = none)

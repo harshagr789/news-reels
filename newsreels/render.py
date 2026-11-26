@@ -230,10 +230,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     ev = []
     total, nar = tl["duration"], tl.get("narrationEnd", tl["duration"])
     plain = tl.get("style", "plain") != "bold"
+    clean = tl.get("captionStyle") == "clean"
     if plain:  # calm sentence-case text: Segoe UI, no per-word colour, phrase captions in a soft box
         head = head.replace("Style: Head,Impact,104", "Style: Head,Segoe UI Black,74").replace(
             "Style: Cap,Arial Black,72,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,1,0,0,0,100,100,0,0,1,6,3",
             "Style: Cap,Segoe UI Semibold,54,&H00FFFFFF,&H00FFFFFF,&H80000000,&H80000000,1,0,0,0,100,100,0,0,3,10,0")
+    if clean:  # clean captions (an approximation): bold white, dark outline, no box, at the program's position
+        head = "\n".join("Style: Cap,Arial,52,&H00FFFFFF,&H00FFFFFF,&H14000000,&H70000000,1,0,0,0,100,100,0,0,1,5,2,"
+                         "8,70,70,0,1" if x.startswith("Style: Cap,") else x for x in head.split("\n"))
     ev.append(f"Dialogue: 5,{_ass_time(0)},{_ass_time(nar)},Brand,,0,0,0,,{_esc(b.get('name', '') if plain else b.get('name', '').upper())}")
     if tl.get("kicker"):
         ev.append(f"Dialogue: 5,{_ass_time(0)},{_ass_time(nar)},Kick,,0,0,0,,{_esc(tl.get('kickerLabel') if plain else tl['kicker'])}")
@@ -263,6 +267,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                       f"Credit: {_esc(sh['credit'])}")
     for c in tl["captions"]:
         ws = c["words"]
+        if clean:
+            pos = "{\\an8\\pos(540,%d)\\fad(100,0)}" % int(c.get("top", 1452))
+            ev.append(f"Dialogue: 3,{_ass_time(c['start'])},{_ass_time(c['end'])},Cap,,0,0,0,,"
+                      f"{pos}{_esc(' '.join(w['text'] for w in ws))}")
+            continue
         if plain:
             ev.append(f"Dialogue: 3,{_ass_time(c['start'])},{_ass_time(c['end'])},Cap,,0,0,0,,"
                       f"{_esc(' '.join(w['text'] for w in ws))}")

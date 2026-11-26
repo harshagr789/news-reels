@@ -389,7 +389,8 @@ def process_story(story: Story, log: Logger, sems: dict, start: str = "research"
                   [], str(s.get("video")) + str(video.cards_enabled(story))),
         "timeline": (lambda: _timeline_summary(timeline.build_timeline(story)),
                      [story.p("script.json"), story.p("audio", "words.json"), story.p("media_index.json"),
-                      story.p("video.json"), ROOT / "newsreels" / "timeline.py", ROOT / "newsreels" / "video.py"],
+                      story.p("video.json"), ROOT / "newsreels" / "timeline.py", ROOT / "newsreels" / "video.py",
+                      ROOT / "newsreels" / "captions.py"],
                      [story.p("timeline.json")],
                      str(s.get("brand")) + str(s.get("render")) + str(s.get("audio")) + story_theme(story.spec)
                      + str(video.cards_enabled(story))),

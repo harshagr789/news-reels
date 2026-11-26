@@ -59,7 +59,9 @@ export type Segment = {
 };
 
 export type Word = {text: string; start: number; end: number};
-export type Caption = {start: number; end: number; seg: number; words: Word[]};
+/** top: block top edge (px) and backing: soft dark backing behind the line - set by newsreels/captions.py for
+ * clean captions. */
+export type Caption = {start: number; end: number; seg: number; words: Word[]; top?: number; backing?: boolean};
 export type Brand = {name: string; handle: string; accent: string; accent_text: string};
 export type Music = {src: string; volume: number; duck: number; label?: string; ramp?: number; tail?: number};
 export type Sfx = {at: number; src: string; volume: number};
@@ -71,6 +73,8 @@ export type Visual = {type: 'list' | 'timeline' | 'price' | 'explain'; title: st
 export type Timeline = {
   version?: number;
   style?: 'plain' | 'bold';
+  /** clean: CleanCaption, placed by the program (default for new timelines); classic/absent: the style's own. */
+  captionStyle?: 'clean' | 'classic';
   showCredits?: boolean;
   punch?: number;
   kickerLabel?: string;

@@ -14,6 +14,7 @@ import {
 } from 'remotion';
 import type {Box, Brand, Caption, Segment, Shot, Stat, Timeline} from './types';
 import {BODY, HEAD} from './fonts';
+import {CleanCaption, SOURCES_TOP_CLEAN} from './CleanCaption';
 import {PlainCaption, PlainEndCard, PlainHeadline, PlainSources, PlainStat, PlainTopBar} from './Plain';
 import {VisualLayer} from './Visuals';
 
@@ -30,6 +31,7 @@ export const NewsReel: React.FC<Timeline> = (t) => {
   const f = (s: number) => Math.round(s * fps);
   const endFrame = f(t.narrationEnd);
   const plain = t.style !== 'bold';
+  const clean = t.captionStyle === 'clean';
   return (
     <AbsoluteFill style={{backgroundColor: '#0b0d12'}}>
       {t.shots.map((sh, i) => {
@@ -63,7 +65,8 @@ export const NewsReel: React.FC<Timeline> = (t) => {
               ? <PlainHeadline seg={seg} brand={t.brand} badge={badge} text={seg.onscreenPlain || seg.onscreen} />
               : <Headline seg={seg} brand={t.brand} badge={badge} />}
             {seg.role === 'outro' && t.sourcesLine
-              ? (plain ? <PlainSources text={t.sourcesLine} /> : <SourcesLine text={t.sourcesLine} />) : null}
+              ? (plain ? <PlainSources text={t.sourcesLine} clean={clean} />
+                : <SourcesLine text={t.sourcesLine} clean={clean} />) : null}
           </Sequence>
         );
       })}
@@ -87,7 +90,7 @@ export const NewsReel: React.FC<Timeline> = (t) => {
         const from = f(c.start);
         return (
           <Sequence key={`k${i}`} from={from} durationInFrames={Math.max(1, f(c.end) - from)} layout="absolute-fill">
-            {plain ? <PlainCaption c={c} /> : <CaptionChunk c={c} brand={t.brand} />}
+            {clean ? <CleanCaption c={c} /> : plain ? <PlainCaption c={c} /> : <CaptionChunk c={c} brand={t.brand} />}
           </Sequence>
         );
       })}
@@ -436,9 +439,9 @@ const Credit: React.FC<{text: string}> = ({text}) => (
   </AbsoluteFill>
 );
 
-const SourcesLine: React.FC<{text: string}> = ({text}) => (
+const SourcesLine: React.FC<{text: string; clean?: boolean}> = ({text, clean}) => (
   <AbsoluteFill>
-    <div style={{position: 'absolute', top: CAPTION_Y - 70, left: 90, right: 130, textAlign: 'center',
+    <div style={{position: 'absolute', top: clean ? SOURCES_TOP_CLEAN : CAPTION_Y - 70, left: 90, right: 130, textAlign: 'center',
       color: 'rgba(255,255,255,0.9)', fontFamily: BODY, fontWeight: 600, fontSize: 30,
       textShadow: '0 2px 8px rgba(0,0,0,0.95)'}}>{text}</div>
   </AbsoluteFill>

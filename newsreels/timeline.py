@@ -8,6 +8,7 @@ import re
 from datetime import datetime, timezone
 
 from . import articles
+from . import captions as capfx
 from .audio_assets import stage_audio
 from .config import load_settings
 from .state import Story
@@ -233,7 +234,13 @@ def _has_face(m: dict | None, sh: dict) -> bool:
     return bool(m.get("faces") or any(f for _, f in (m.get("fs") or [])))
 
 
-STAT_LOW = 1330  # stat card top when faces fill the middle: under the captions, above the platform's buttons
+STAT_LOW = 1330  # classic captions: stat card top when faces fill the middle, under the captions (clean: stat_low)
+
+
+def caption_style(s) -> str:
+    """render.caption_style: clean (default; newsreels/captions.py) or classic (each render.style's own captions:
+    plain = a soft box at 1150, bold = word-by-word)."""
+    return "classic" if str(s.get("render.caption_style", "clean")) == "classic" else "clean"
 
 
 def _face_zoom(m: dict, t0: float, t1: float, target: float) -> float:
@@ -559,6 +566,9 @@ def build_timeline(story: Story) -> dict:
     total = narration_end + float(s.get("render.tail_s", 1.6))
     max_shot = float(s.get("render.max_shot_s", 3.2))
     captions = caption_chunks(ws)
+    style = str(s.get("render.style", "plain"))
+    clean = caption_style(s) == "clean"
+    stat_lo = capfx.stat_low(style) if clean else STAT_LOW
 
     seg_starts = []
     for i, _ in enumerate(script["segments"]):
@@ -615,7 +625,7 @@ def build_timeline(story: Story) -> dict:
                            "at": round(min(end - 0.8, start + 0.35), 3)}
             under = [sh for sh in shots if sh["seg"] == i and sh["end"] > seg["stat"]["at"]]
             if any(_has_face(media.get(sh["media"]), sh) for sh in under):
-                seg["stat"]["top"] = STAT_LOW  # faces sit where the stat card goes: put it under the captions
+                seg["stat"]["top"] = stat_lo  # faces sit where the stat card goes: put it lower
         segments.append(seg)
     shots[-1]["end"] = round(total, 3)  # the last shot runs on under the closing card
     seg_bounds = [(sg["start"], sg["end"]) for sg in segments]
@@ -641,18 +651,22 @@ def build_timeline(story: Story) -> dict:
                 for seg in segments if seg.get("stat")]
         if s.get("audio.sfx_on_end", False):
             sfx.append({"at": narration_end + 0.05, "src": audio["sfx"]["whoosh"], "volume": 0.5})
-    style = str(s.get("render.style", "plain"))
     if style == "plain":  # calmer phrase captions: up to ~6 words / 34 characters per line
         captions = caption_chunks(ws, max_words=6, max_chars=34)
+    badge = "JUST IN" if _fresh(story, float(s.get("render.fresh_hours", 6))) else ""
+    if clean:  # placed per line: under the chin, above the head, or under a letterboxed picture
+        captions, cap_warn = capfx.layout(captions, shots, media, segments, visuals, fps, story.dir, style, badge)
+        warnings = [w for w in warnings if not w.endswith("under the captions")] + cap_warn
     tl = {
         "version": 2, "fps": fps, "width": W, "height": H, "style": style,
+        "captionStyle": "clean" if clean else "classic",
         "showCredits": bool(s.get("render.credits", False)), "punch": float(s.get("render.cut_punch", 1.015)),
         "durationInFrames": int(math.ceil(total * fps)), "duration": round(total, 3),
         "narrationEnd": round(narration_end, 3), "theme": theme, "brand": brand,
         "kicker": th.get("label") or str(run.get("area", "")).upper()[:24],
         "kickerLabel": (lambda k: k if len(k) <= 3 else k.capitalize())(
             th.get("label") or str(run.get("area", "")))[:24],
-        "badge": "JUST IN" if _fresh(story, float(s.get("render.fresh_hours", 6))) else "",
+        "badge": badge,
         "title": script.get("title") or dossier.get("headline", ""),
         "audio": voice["audio"], "segments": segments, "shots": shots, "captions": captions, "visuals": visuals,
         "speech": speech_spans(ws),

@@ -2,6 +2,7 @@ import React from 'react';
 import {AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig} from 'remotion';
 import type {Brand, Caption, Segment, Stat, Timeline} from './types';
 import {BODY} from './fonts';
+import {SOURCES_TOP_CLEAN} from './CleanCaption';
 
 // "Plain" look: calm sentence-case text, one readable phrase at a time, no boxes per word, no credits.
 const HEADLINE_TOP = 210;
@@ -108,9 +109,10 @@ export const PlainCaption: React.FC<{c: Caption}> = ({c}) => {
   );
 };
 
-export const PlainSources: React.FC<{text: string}> = ({text}) => (
+// "Sources: ..." on the closing segment (render.sources_on_screen): above the captions
+export const PlainSources: React.FC<{text: string; clean?: boolean}> = ({text, clean}) => (
   <AbsoluteFill>
-    <div style={{position: 'absolute', top: CAPTION_Y - 66, left: 90, right: 130, textAlign: 'center',
+    <div style={{position: 'absolute', top: clean ? SOURCES_TOP_CLEAN : CAPTION_Y - 66, left: 90, right: 130, textAlign: 'center',
       color: 'rgba(255,255,255,0.85)', fontFamily: BODY, fontWeight: 500, fontSize: 28, textShadow: SHADOW}}>{text}</div>
   </AbsoluteFill>
 );

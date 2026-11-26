@@ -174,17 +174,28 @@ and the **news-pipeline feeds**. Choose engines in `search.engines`.
   the picture stays sharp enough (`render.max_upscale`); other outlets' logos are never blurred. A clip shot
   starts away from seconds the media checker flags (`avoid` ranges, or times its note names next to avoid /
   split-screen / presenter). Faces likely
-  to sit under the headline/captions are listed in the timeline `warnings` and the QC file.
+  to sit under the headline are listed in the timeline `warnings` and the QC file, and so are captions that
+  stay over a face (clean captions; classic: faces under the caption zone).
 - **Hook:** the hook headline is on screen from the very first frame. "JUST IN" appears only when the
   newest source is under `render.fresh_hours` (6) old.
 - **Data cards:** a segment can carry a `stat` (value, label, up/down): an animated count-up card.
 - **Theme styling:** `brand.themes` sets the accent colour and top-bar label per theme
   (MARKETS, TECH, AI, SPORTS, POLITICS).
 - **Text style:** `render.style: plain` (default) uses calm sentence-case headlines with a thin accent line,
-  one readable phrase per caption in a soft box, a small "NewsBuddy · Markets" label and simple stat
+  one readable phrase per caption, a small "NewsBuddy · Markets" label and simple stat
   cards. ALL-CAPS on-screen text from the script is converted to sentence case, keeping names and acronyms
   as the narration writes them. `bold` is the earlier look (uppercase Anton headline boxes, word-by-word
   highlighted captions).
+- **Captions:** `render.caption_style: clean` (default, any `render.style`): Libre Franklin 700, 52 px,
+  white with a 9 px dark outline and a soft shadow, no box, centred in 940 px, each line fading in over 3
+  frames. `newsreels/captions.py` places every line: its bottom edge at y=1540 (above Instagram's/Facebook's
+  post caption and buttons); 40 px above the head when a face (YuNet, mapped through the shot's crop, zoom and
+  camera move) would reach that low, if that stays below y=330 and clear of the headline, a stat card or a
+  visual panel - else low anyway (warned in QC); 80 px under the picture on letterboxed (whole-frame) shots.
+  A line gets a soft dark backing only when the picture behind it (measured on the source pixels as the reel
+  shows them) is dark and cluttered, decided per camera shot. Stat cards that move down for faces sit above a
+  two-line caption. The font file is bundled (`remotion/src/fonts`, OFL). `classic` keeps each style's own
+  captions (plain: a soft box at y=1150; bold: word-by-word).
 - **Credits:** not shown on screen (`render.credits: false`); `render/credits.txt` lists them for the post
   caption where a licence asks for attribution.
 - **Closing card:** after the narration, the frame dims and a brand/follow card plays (`render.tail_s`),
