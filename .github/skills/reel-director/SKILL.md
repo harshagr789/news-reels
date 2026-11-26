@@ -98,6 +98,8 @@ Each of these is an error only when the media list has a better item; the messag
   return later because the timeline continues it into seconds not yet shown, but not for longer in total than
   the clip runs. Spend unused items before reusing anything (`in_other_reel` items last). Reuse only when
   nothing unused fits - the check warns, it never fails, so don't loop on it.
+- **Sharpness:** items marked `low_res` look soft full-screen on a phone. Prefer sharper items for the
+  opening and for long moments; use a `low_res` item only where nothing sharper fits (QC warns, never fails).
 - **Motion:** when the list has a clip rated `exact` or `related`, the reel shows at least one clip.
 - **People:** when a line names a person and an item shows them (their name is in its `shot`), cut to that
   item on their name in that segment.

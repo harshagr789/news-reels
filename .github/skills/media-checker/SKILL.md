@@ -52,7 +52,8 @@ person | action | crowd | place | building | logo | product | screen | chart | d
 - `unrelated_ticker` - a ticker/strap with other news is visible (warning only).
 - `heavy_overlay` - big captions, graphics, creator title/spec cards ("PORTS & BUTTONS"), sponsor/ad banners
   or split screens cover much of the picture (warning only; name the seconds to avoid in the note).
-- `low_quality` - blurry, tiny, heavily compressed (warning only).
+- `low_quality` - blurry, tiny, heavily compressed, upscaled (soft edges, blocky gradients) - check the item's
+  `size` too: under ~720 px on the short side is soft full-screen (warning only).
 - `tiny_subject` - a wide shot where the players/people/product are small: lost in a vertical 9:16 crop
   (warning only).
 - `file_label` - marked FILE/REPRESENTATIVE but fine as context (warning only; then relevance is not `exact`).

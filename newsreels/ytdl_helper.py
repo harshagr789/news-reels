@@ -87,6 +87,12 @@ def video_format(max_height: int = 2160) -> str:
     return f"bv*[height<={h}]+ba/b[height<={h}]/bv*+ba/b"
 
 
+# ffmpeg output options for section downloads: yt-dlp re-encodes the cut (force_keyframes_at_cuts) with ffmpeg's
+# defaults (libx264 CRF 23, or 10-bit when the source is) unless told otherwise
+CUT_ENCODE = ["-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p",
+              "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
+
+
 def storyboard(formats: list[dict], sheets: int = 3) -> dict | None:
     """YouTube's storyboard (grids of small preview frames over the whole video): up to `sheets` evenly spread sheet
     URLs of the largest storyboard, for a cheap look at the video's format before choosing it."""
@@ -189,6 +195,7 @@ def _cut(sources, url, start, end, dest, stem, max_height=2160):
     target = dest / f"{stem}_{int(start):05d}s"
     opts = {"format": video_format(max_height), "outtmpl": str(target) + ".%(ext)s",
             "download_ranges": download_range_func(None, [(start, end)]), "force_keyframes_at_cuts": True,
+            "external_downloader_args": {"ffmpeg_o": CUT_ENCODE},
             "merge_output_format": "mp4"}
     last = None
     for cookies in ([False, True] if getattr(sources, "COOKIEFILE", None) else [False]):

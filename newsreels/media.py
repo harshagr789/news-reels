@@ -46,7 +46,9 @@ SOURCES - this replaces the skill's section 4 rule "official footage only":
   prefer moments where they are small.
 
 `nr` FOOTAGE TOOLS (use them for every video that is not the subject's own channel/page, and for wire/news
-photos; `nm clip` stays for the subject's own channel and official pages):
+photos; for the subject's own YouTube videos prefer `nr clip --official` too: it downloads up to 4K with a
+high-quality encode, while `nm clip` stops at 1080p - keep `nm clip` for official-page videos `nr clip` cannot
+fetch):
   nr yt-search "<query>" [--channel @handle] [--sort date|relevance]
         YouTube by upload date (default) or inside one channel; each result has `days_after_event` and flags
         (STALE, Short, unlisted, ...). Blocked channels are removed.
@@ -82,8 +84,18 @@ VIDEO RULES:
 6. --why says what is visible and when it was filmed ("ANI: Modi and Shah flag off the train by video link,
    23 Nov"). Generic b-roll (markets, prices, buildings): pass --generic and start --why with "GENERIC:".
 {beat_note}
+PICTURE QUALITY - the reel is 1080x1920 and is watched full-screen on phones: small or blurry sources look soft.
+- Photos: prefer at least 1080 px on the short side (720 px is the floor for a full-screen shot). Article lead
+  images and social cards are often 1200x675 renditions: look for the original (wire/official galleries, the
+  organiser's or ministry's photo page, Wikimedia's full-size file, the same photo on another outlet's page).
+  `nr add-photo` already fetches the biggest verified rendition of the URL you give it; the size it reports is
+  what the reel gets. Never keep thumbnails, screenshots of photos or upscaled/blurry copies.
+- Video: prefer 1080p or higher (`nr video-info` / `nr yt-search` flag LOW-RES sources); a 360p/480p upload is a
+  last resort when no sharper copy of that moment exists - say so in --why.
+- Low-resolution items count as less than one shot unit towards the target below, so collect sharper ones.
 TARGET - enough DIFFERENT pictures that no photo or clip has to be shown twice. A reel is 12-14 shots of about
-3 s. Count shot units: every photo is 1, every clip is 1 per {unit_s:.0f} s of usable footage (a 12 s clip = 4).
+3 s. Count shot units: every photo is 1, every clip is 1 per {unit_s:.0f} s of usable footage (a 12 s clip = 4);
+low-resolution items count half, thumbnails a quarter.
 Collect at least {target_units} units: the event moment itself, a shot of each central person, at least {min_clips} video
 clips when footage of the event exists, and the places/products involved. Time is not a constraint: keep going
 until the target is met; stop only when the sources are genuinely exhausted (say so in the finish summary).
@@ -168,7 +180,13 @@ def media_index(story: Story) -> list[dict]:
     items += footage.extra_items(story)
     if not items:
         return []
+    from .media_quality import apply_upgrades, item_quality
+    apply_upgrades(story, items)
     _annotate(story, items)
+    for it in items:
+        it["quality"] = item_quality(it)
+        if not it["quality"]:
+            it.pop("quality")
     _block_sources(items)
     media_check.apply_checks(story, items)
     media_check.dedupe(story, items)
@@ -178,9 +196,13 @@ def media_index(story: Story) -> list[dict]:
 
 
 def shot_units(items: list[dict]) -> int:
-    """How many different ~3 s shots the items can fill: a photo is one, a clip one per `media.unit_s` seconds."""
+    """How many different ~3 s shots the items can fill: a photo is one, a clip one per `media.unit_s` seconds;
+    low-resolution items count less (media_quality.weight: half, a thumbnail a quarter), so the media agent keeps
+    looking for sharper material."""
+    from .media_quality import weight
     unit = float(load_settings().get("media.unit_s", 3) or 3)
-    return sum(1 if x.get("kind") != "clip" else max(1, int(float(x.get("duration") or 0) // unit)) for x in items)
+    return int(sum((1 if x.get("kind") != "clip" else max(1, int(float(x.get("duration") or 0) // unit))) * weight(x)
+                   for x in items) + 1e-9)
 
 
 def _file_key(p: Path) -> str | None:
@@ -290,7 +312,7 @@ def _annotate(story: Story, items: list[dict]) -> None:
     from .media_analysis import analyze_clip, analyze_image, measure_luma
     from .reframe import VERSION
     keys = ("faces", "focus", "graphic", "aspect", "px", "box", "bg", "subject", "layout", "panels", "product",
-            "track", "layouts", "subj", "fs", "focus0", "luma")
+            "track", "layouts", "subj", "fs", "focus0", "luma", "kbps", "fps")
     cache_p = story.p("media", "analysis.json")
     cache = read_json(cache_p, {}) or {}
     for it in items:
@@ -309,6 +331,14 @@ def _annotate(story: Story, items: list[dict]) -> None:
             except Exception:  # noqa: BLE001
                 cache[key]["luma"] = None
             cache[key]["luma_v"] = 2
+        if it["kind"] == "clip" and cache[key].get("probe_v") != 1:  # bitrate / frame rate (quality tiers)
+            from .footage import probe
+            try:
+                pr = probe(p)
+                cache[key].update(kbps=pr.get("kbps"), fps=pr.get("fps"))
+            except Exception:  # noqa: BLE001
+                pass
+            cache[key]["probe_v"] = 1
         it.update({k: cache[key][k] for k in keys if cache[key].get(k) is not None})
         it["blocked"] = _blocked(it)
     write_json(cache_p, cache)
@@ -358,6 +388,18 @@ def assess(story: Story) -> tuple[list[str], list[str]]:
     reused = [f"{x['id']} (in {x['run_reuse']})" for x in usable if x.get("run_reuse")]
     if reused and short:
         asks.append("Already shown by another reel of this run, so they don't count: " + "; ".join(reused[:6]) + ".")
+    from .media_quality import tier
+    soft = [x for x in fresh if tier(x) in ("low", "poor")]
+    if soft and (short or len(soft) / len(fresh) > float(s.get("media.quality.max_low_share", 0.5))):
+        if not short:
+            problems.append(f"{len(soft)} of {len(fresh)} usable items are low resolution (soft once enlarged to "
+                            "the 9:16 frame).")
+        asks.append("Low-resolution items count less (half a shot; a thumbnail a quarter): " + "; ".join(
+            f"{x['id']} {(x.get('quality') or {}).get('why') or 'blurry (checker)'}" for x in soft[:6]) +
+            ". Find sharper versions or other material: "
+            "the wire/official original (the organiser's or ministry's gallery, Reuters/AP/PTI pages), the same photo "
+            "on another outlet's page, Wikimedia's full-size file; photos at least 1080 px on the short side; video "
+            "at 1080p or more (`nr video-info` shows the resolution) cut with `nr clip`.")
     need_clips = int(s.get("media.min_clips_generic", 1) if markets else s.get("media.min_clips", 3))
     n_clips = sum(x["kind"] == "clip" for x in fresh)
     if n_clips < need_clips:
@@ -511,12 +553,22 @@ def _run_media(story: Story, log) -> dict:
                          cwd=nma, log=logf, allow=allow, add_dirs=[root], timeout_min=timeout / 2, env=env,
                          resume=res.session_id, name=f"media-followup-{n}")
 
+    def upgrade_and_assess():
+        """Bigger renditions of small photos first (news-media-agent keeps page-sized copies), then the supervisor's
+        assessment."""
+        from .media_quality import upgrade_story_photos
+        try:
+            upgrade_story_photos(story, log)
+        except Exception as e:  # noqa: BLE001 - an enhancement; the media stays as collected
+            log(f"photo upgrade failed: {type(e).__name__}: {e}")
+        return assess(story)
+
     rounds, max_rounds = 0, int(s.get("media.max_followups", 2))
-    problems, asks = assess(story)
+    problems, asks = upgrade_and_assess()
     while problems and rounds < max_rounds:
         rounds += 1
         res = follow_up(problems, asks, rounds)
-        new, asks = assess(story)
+        new, asks = upgrade_and_assess()
         stuck, problems = new == problems, new
         if stuck:  # the agent could not fix these; asking again wastes a round
             break
@@ -528,6 +580,7 @@ def _run_media(story: Story, log) -> dict:
             if problems and check.get("blocked_by_check") and rounds <= max_rounds:
                 rounds += 1
                 res = follow_up(problems, asks, rounds)
+                upgrade_and_assess()
                 check = media_check.run_check(story, log)
                 problems, asks = assess(story)
         except Exception as e:  # noqa: BLE001 - labels are an enhancement; the reel can still be made

@@ -51,11 +51,30 @@ media:
   blocked_domains:    # free previews from these stock sites carry watermarks: never used in a reel
     [vecteezy.com, istockphoto.com, gettyimages.com, gettyimages.in, shutterstock.com, alamy.com,
      dreamstime.com, 123rf.com, depositphotos.com, stock.adobe.com, freepik.com, bigstockphoto.com]
+  quality:            # picture quality (newsreels/media_quality.py); a 9:16 frame needs a landscape source 1920 px tall
+    min_short_px: 720     # photos/clips with a shorter side below this are "low" (count half a shot unit, planners
+                          # prefer sharper items, QC warns when one is on screen full-frame); so are sources that would
+                          # be enlarged more than render.max_upscale to fill the frame
+    poor_short_px: 480    # ... below this "poor" (a quarter of a unit; a last resort)
+    min_bits_per_pixel: 0.004  # clips below this bitrate per pixel per frame are starved (blocky) -> low
+    max_low_share: 0.5    # the supervisor asks for sharper material when more low items than this are kept
+    upgrade_photos: true  # after the media agent: swap small photos for verified bigger renditions (same picture)
+    upgrade_below_px: 1440  # ... for photos whose short side is below this
+    upgrade_tries: 8      # candidate URLs tried per photo
+    upgrade_min_gain: 1.15  # a rendition must fill 9:16 with at least this much less enlargement
+    upgrade_min_match: 0.85 # ... show the same picture (normalised correlation; the small one may be a crop of it)
+    upgrade_min_detail: 1.3 # ... and carry this much more fine detail than the small one enlarged (CDNs that
+                            # enlarge on request, e.g. India Today's size=, are refused)
+    max_photo_px: 3840    # bigger originals are scaled down to this long side
 
 footage:              # the media agent's `nr` footage tools (newsreels/footage.py): YouTube, X, news sites
-  max_height: 1080    # clips are downloaded at up to this resolution (short side)
+  max_height: 2160    # clips are downloaded at the best resolution up to this (short side); 4K keeps a 9:16 crop of
+                      # landscape footage at native sharpness (1080p is enlarged 1.8-2.5x)
+  crf: 17             # x264 quality of the cut (yt-dlp re-encodes at the cut points; ffmpeg's default CRF 23 is soft)
+  preset: medium
   max_clip_s: 15
-  min_photo_px: 600   # short side of a photo added with `nr add-photo`
+  min_photo_px: 600   # short side of a photo added with `nr add-photo` (smaller is refused; below
+                      # media.quality.min_short_px it is kept as "low")
   min_interval_s: 8   # pause between YouTube player requests (info, storyboard, download) from this machine
   search_interval_s: 3
   backoff_s: [30, 90] # after a bot check / HTTP 429: wait, retry with the tv_embedded client, then with cookies
@@ -291,7 +310,8 @@ render:
   max_still_s: 4.0    # a photo repeated back to back merges into one continuous shot up to this long
   max_photo_uses: 1   # each photo is shown once; the timeline swaps a repeat for an unused item (reuse only when none is left)
   max_upscale: 2.5    # zooms stop where the source would be enlarged more than this (soft, blocky frames)
-  contain_upscale: 3.2  # sources needing more than this just to fill 9:16 are shown whole on a blurred copy
+  contain_upscale: 2.5  # sources needing more than this just to fill 9:16 are shown whole on a blurred copy (sharp)
+                        # instead of enlarged (was 3.2: 1200x675 web photos and 720p clips filled the frame at 2.7-3.2x)
   clip_face_height: 0.15  # clips: zoom in (within max_upscale) until the speaker's face is this share of the frame height
   stack: true         # two people too far apart for one 9:16 crop: split screen (false: show the whole frame)
   fresh_hours: 6      # "JUST IN" badge only when the newest source is this recent
@@ -314,8 +334,8 @@ gates:
   max_nonofficial_clip_s: 6.0  # one stretch of non-official footage (news/wire/creator/fan) at most this long
   max_source_share: 0.50  # footage from one non-official outlet at most this share, when other sources exist
   max_match_run: 3        # more match/event clips in a row than this, none narrated, look like a highlights package
-  max_upscale_warn: 3.0   # QC warns when a shot enlarges its source more than this (stack panels and contain too;
-                          # half of past reels reach 2.8x because sources up to render.contain_upscale fill the frame)
+  max_upscale_warn: 2.7   # QC warns when a shot enlarges its source more than this (stack panels and contain too;
+                          # sources needing more than render.contain_upscale to fill the frame are shown whole)
   max_upscale_fail: 4.0   # ... and fails above this (blocky)
   max_boxed_share: 0.45   # QC warns when contain/split-screen shots fill more than this
   max_subject_lost: 0.25  # QC warns when a clip's tracked subject is outside the crop for more of a shot
