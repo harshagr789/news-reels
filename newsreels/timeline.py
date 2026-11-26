@@ -381,9 +381,10 @@ def _words(t: str) -> set[str]:
 def _alternate(media: dict, text: str, avoid: set[str], uses: dict[str, int], max_uses: int = 1,
                cursor: dict[str, float] | None = None, need: float = 0.0, relevant_only: bool = True) -> str | None:
     """A not-yet-shown usable item for this moment: the most relevant to what is being said (words shared with
-    its description), clips first, items another reel of the run already uses last. With `relevant_only` the item
-    must share words with the line; otherwise any unused item of the story will do. Clips count as unused while
-    they have `need` seconds not yet on screen."""
+    its description), sharper items before low-resolution ones, clips first, items another reel of the run already
+    uses last. With `relevant_only` the item must share words with the line; otherwise any unused item of the story
+    will do. Clips count as unused while they have `need` seconds not yet on screen."""
+    from .media_quality import rank
     said = _words(text)
     cursor = cursor or {}
     best, key = None, None
@@ -398,7 +399,7 @@ def _alternate(media: dict, text: str, avoid: set[str], uses: dict[str, int], ma
         overlap = len(said & _words(f"{m.get('shot', '')} {m.get('why', '')}"))
         if relevant_only and not overlap:
             continue
-        k = (not m.get("run_reuse"), overlap, m["kind"] == "clip", -uses.get(mid, 0))
+        k = (not m.get("run_reuse"), overlap, rank(m), m["kind"] == "clip", -uses.get(mid, 0))
         if key is None or k > key:
             best, key = mid, k
     return best

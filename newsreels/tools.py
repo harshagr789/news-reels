@@ -22,6 +22,7 @@ Media agent (footage beyond the subject's own channel; files go to media/extra/,
   nr page-media <url>                  videos (YouTube, X, mp4) and photos with credits on a page
   nr add-photo <image url> --page <url> --shot "..." --why "..." [--credit PTI] [--origin ...] [--generic]
   nr extra | nr extra-drop <id> --why "..."
+  nr upgrade-photos                    swap small photos for verified bigger renditions (same picture)
 Media checker:
   nr media-sheets [--unchecked]        one contact sheet per item + the story's essentials
   nr media-label <id> --relevance exact|related|generic|wrong --category <c> [--problems a,b] [--text yes|no|none]
@@ -129,6 +130,9 @@ def cmd_media(a):
             row["dark"] = True  # nothing in the frame is lit: never the opening shot
         if m.get("run_reuse"):
             row["in_other_reel"] = m["run_reuse"]  # another reel of this run shows it: use only if nothing else fits
+        q = m.get("quality") or {}
+        if q.get("tier") in ("low", "poor"):
+            row["low_res"] = q.get("why") or q.get("size")  # soft full-screen: not for the hook if sharper fits
         out.append(row)
     from .media import shot_units
     fresh = [m for m in items if not m.get("blocked") and not m.get("run_reuse")]
@@ -141,7 +145,8 @@ def cmd_media(a):
                   "not for the hook. `shows` = how well it "
                   "matches the story (exact = the event itself) and what it is; prefer exact items for the hook "
                   "and generic=true items only as background for context lines. before_event / dark items never "
-                  "open the reel."})
+                  "open the reel. low_res items look soft full-screen: prefer sharper items for the hook and for "
+                  "long moments, and use them only where nothing sharper fits."})
 
 
 # ------------------------------------------------------------------ media agent: footage tools
@@ -181,7 +186,9 @@ def cmd_clip(a):
                           credit=a.credit, generic=a.generic)
     emit({"added": it["id"], "path": it["path"], "duration": it["duration"],
           "size": f"{it['width']}x{it['height']}", "credit": it["credit"], "origin": it["origin"],
-          "days_after_event": it.get("days_after_event")})
+          "days_after_event": it.get("days_after_event"),
+          **({"low_res": it["low_res"] + ". It counts as half a shot: look for a sharper source of this moment"}
+             if it.get("low_res") else {})})
 
 
 def cmd_page_media(a):
@@ -194,12 +201,22 @@ def cmd_page_media(a):
 
 def cmd_add_photo(a):
     from . import footage
+    from .media_quality import item_quality
     st = _story()
     it = footage.add_photo(st, a.url, a.shot, a.why, page=a.page or "", credit=a.credit, origin=a.origin,
                            official=a.official, generic=a.generic)
+    q = item_quality(it)
     emit({"added": it["id"], "file_to_look_at": str(st.p(it["path"])), "size": f"{it['width']}x{it['height']}",
           "credit": it["credit"], "origin": it["origin"],
+          **({"upgraded_from": it["upgraded_from"]} if it.get("upgraded_from") else {}),
+          **({"low_res": q["why"] + ". It counts as half a shot: look for a bigger copy (the original, another "
+                                    "outlet's page)"} if q.get("tier") in ("low", "poor") else {}),
           "note": "look at it; if it is wrong, watermarked or a collage: `nr extra-drop <id> --why ...`"})
+
+
+def cmd_upgrade_photos(a):
+    from .media_quality import upgrade_story_photos
+    emit(upgrade_story_photos(_story(), log=lambda m: print(m, file=sys.stderr)))
 
 
 def cmd_extra(a):
@@ -342,6 +359,7 @@ def main(argv=None):
     p.add_argument("--generic", action="store_true")
     p.set_defaults(fn=cmd_add_photo)
     sp.add_parser("extra").set_defaults(fn=cmd_extra)
+    sp.add_parser("upgrade-photos").set_defaults(fn=cmd_upgrade_photos)
     p = sp.add_parser("extra-drop")
     p.add_argument("id")
     p.add_argument("--why", required=True)

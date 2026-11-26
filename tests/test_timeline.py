@@ -110,6 +110,9 @@ def test_repeated_photo_becomes_a_relevant_other_item_or_one_longer_shot():
     assert [p[0] for p in out] == ["m1", "m2", "m3"]          # unused items first (relevant first); never blocked m4
     merged = timeline._vary(plan[:2], {"m1": media["m1"]}, "Bank shares", [], {})
     assert merged == [("m1", 0.0, 4.0, 0, 2, None)]           # nothing else left: one continuous move
+    soft = {**media, "m2": {**media["m2"], "px": [640, 360]}, "m5": {"kind": "image", "shot": "Bank results",
+                                                                     "px": [2400, 1600]}}
+    assert [p[0] for p in timeline._vary(plan[:2], soft, "Bank shares dragged the market", [], {})] == ["m1", "m5"]
 
 
 def test_small_sources_are_not_blown_up_and_clips_are_framed_on_their_subject():

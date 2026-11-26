@@ -238,6 +238,7 @@ def sheets(story: Story, only_unchecked: bool = False) -> dict:
                      "credit": it.get("credit"), "origin": it.get("origin"), "title": it.get("title"),
                      "published": it.get("published"), "days_after_event": it.get("days_after_event"),
                      "generic": it.get("generic"), "file_or_representative": it.get("file_or_representative"),
+                     "size": (it.get("quality") or {}).get("size"),
                      "sheet_to_look_at": sheet, "label": checks.get(it["path"])})
     return {"story": {"headline": d.get("headline"), "event_date": d.get("event_date"), "summary": d.get("summary"),
                       "people": ent.get("people", []), "organisations": ent.get("organisations", []),

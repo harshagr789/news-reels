@@ -421,3 +421,115 @@ def test_nr_drops_terminal_hyperlink_remnants_from_urls():
     assert _clean_arg(f"8;id=md-3lgjik;{u}") == u
     assert _clean_arg(f"\x1b]8;id=x;{u}\x1b\\{u}\x1b]8;;\x1b\\") == u
     assert _clean_arg("India A UAE 2026") == "India A UAE 2026"
+
+
+# ------------------------------------------------------------------ picture quality (newsreels.media_quality)
+def _detailed(w, h, seed=0):
+    """A photo-like picture with fine detail (shrinking it loses information) and large structure (it can be found
+    again after resizing)."""
+    from PIL import Image
+    rng = np.random.default_rng(seed)
+    coarse = cv2.resize(rng.integers(0, 255, (h // 60 + 2, w // 60 + 2, 3), dtype=np.uint8), (w, h),
+                        interpolation=cv2.INTER_CUBIC).astype(np.int16)
+    fine = cv2.GaussianBlur(rng.integers(-60, 60, (h, w, 3)).astype(np.float32), (0, 0), 0.8).astype(np.int16)
+    return Image.fromarray(np.clip(coarse + fine, 0, 255).astype(np.uint8))
+
+
+def _bytes(im, fmt="JPEG"):
+    import io
+    buf = io.BytesIO()
+    im.save(buf, fmt, quality=92)
+    return buf.getvalue()
+
+
+def test_bigger_renditions_are_guessed_from_known_cdn_patterns():
+    from newsreels.media_quality import upgrade_candidates as up
+    assert "https://www.hindustantimes.com/ht-img/img/2026/11/26/1600x900/a_1.jpg" in \
+        up("https://www.hindustantimes.com/ht-img/img/2026/11/26/550x309/a_1.jpg")
+    assert up("https://th-i.thgim.com/public/x/article1.ece/alternates/LANDSCAPE_1200/a.jpg")[0] == \
+        "https://th-i.thgim.com/public/x/article1.ece/alternates/FREE_1200/a.jpg"   # uncropped original
+    a = up("https://cf-images.assettype.com/nie%2Fa.jpg?w=1200&ar=40%3A21&mode=crop&enlarge=true")
+    assert a[0] == "https://cf-images.assettype.com/nie%2Fa.jpg?w=3840&ar=40%3A21&mode=crop"  # never enlarge=true
+    assert "https://cf-images.assettype.com/nie%2Fa.jpg" in a
+    w = up("https://upload.wikimedia.org/wikipedia/commons/thumb/3/3a/Basin.jpg/1280px-Basin.jpg")
+    assert w[0].endswith("/thumb/3/3a/Basin.jpg/3840px-Basin.jpg") and \
+        w[-1] == "https://upload.wikimedia.org/wikipedia/commons/3/3a/Basin.jpg"
+    assert "https://static.cricbuzz.com/a/img/v1/1920x1081/i1/c1/x.jpg" in \
+        up("https://static.cricbuzz.com/a/img/v1/1080x608/i1/c1/x.jpg", (1080, 608))
+    assert "https://images.news18.com/ibnlive/uploads/2026/09/modi-pti.jpg" in \
+        up("https://images.news18.com/ibnlive/uploads/2026/09/modi-pti-1200x675.jpg", (1200, 675))
+    assert up("https://www.kafd.sa/_next/image?url=https%3A%2F%2Fopti.kafd.sa%2Fa.jpg&w=1920&q=75")[0] == \
+        "https://opti.kafd.sa/a.jpg"
+    assert "https://www.aoc.gov/sites/default/files/2020-08/dome.jpg" in \
+        up("https://www.aoc.gov/sites/default/files/styles/x_large_3_2/public/2020-08/dome.jpg.webp?itok=BE9x")
+    assert "https://pbs.twimg.com/media/HX8Z?format=jpg&name=orig" in up("https://pbs.twimg.com/media/HX8Z?format=webp")
+    assert "https://images.cnbctv18.com/uploads/a.jpg" in \
+        up("https://images.cnbctv18.com/uploads/a.jpg?im=FitAndFill,width=1200,height=675")
+    assert up("https://example.com/plain.jpg") == []
+
+
+def test_an_upgrade_must_be_the_same_picture_with_real_detail():
+    from PIL import Image
+    from newsreels.media_quality import verify_upgrade
+    big = _detailed(2400, 1350)
+    small = big.resize((1200, 675), Image.LANCZOS)
+    assert verify_upgrade(small, big)[0]
+    ok, why = verify_upgrade(small, small.resize((2400, 1350), Image.BICUBIC))  # a CDN enlarging the small file
+    assert not ok and "enlargement" in why
+    ok, why = verify_upgrade(small, _detailed(2400, 1350, seed=5))
+    assert not ok and "different picture" in why
+    assert not verify_upgrade(small, small)[0]
+    tall = _detailed(1200, 1366, seed=2)                              # The Hindu: 16:9 crop -> uncropped FREE_1200
+    assert verify_upgrade(tall.crop((0, 300, 1200, 975)), tall)[0]
+
+
+def test_add_photo_saves_the_biggest_verified_rendition(tmp_path):
+    from PIL import Image
+    st = _story(tmp_path)
+    big = _detailed(2400, 1600, seed=3)
+    small = _bytes(big.resize((1200, 800), Image.LANCZOS))
+    asked = []
+
+    def get(u):
+        asked.append(u)
+        if "w=3840" in u:
+            return _bytes(big)
+        if u.endswith("w=1200"):
+            return small
+        raise RuntimeError("404")
+    it = footage.add_photo(st, "https://cf-images.assettype.com/outlook/a.jpg?w=1200", "x", "y",
+                           page="https://www.outlookindia.com/a", get=get)
+    assert (it["width"], it["height"], it["upgraded_from"]) == (2400, 1600, "1200x800")
+    assert it["image_url_hq"].endswith("w=3840") and it["image_url"].endswith("w=1200")
+    assert Image.open(st.p(it["path"])).size == (2400, 1600)
+    assert asked[1].endswith("w=3840")
+
+
+def test_clips_are_cut_sharp_and_a_low_res_fallback_is_only_a_last_resort(tmp_path, monkeypatch):
+    st = _story(tmp_path)
+    _fake_video(monkeypatch)
+    monkeypatch.setattr(footage, "probe", lambda p: {"width": 640, "height": 360, "duration": 8.0, "kbps": 900,
+                                                     "fps": 25})
+    calls = []
+
+    def ytdlp(args, url, timeout=900):
+        calls.append(args)
+        if len(calls) == 1:  # a client that only offers its 360p fallback
+            raise RuntimeError("ERROR: [youtube] c_E8tGicR64: Requested format is not available")
+        Path(args[args.index("-o") + 1].replace(".%(ext)s", ".mp4")).write_bytes(b"mp4")
+    monkeypatch.setattr(footage, "ytdlp", ytdlp)
+    it = footage.cut_clip(st, "https://www.youtube.com/watch?v=c_E8tGicR64", 30, 8, "flag-off", "w")
+    strict, loose = calls
+    assert strict[strict.index("-f") + 1] == "bv*[height>=?720][width>=?720]+ba/b[height>=?720][width>=?720]"
+    assert loose[loose.index("-f") + 1] == "bv*+ba/b"
+    assert strict[strict.index("-S") + 1] == "res:2160,hdr:sdr,fps:30"
+    enc = strict[strict.index("--downloader-args") + 1]
+    assert enc.startswith("ffmpeg_o:") and "-crf 17" in enc and "-pix_fmt yuv420p" in enc
+    assert it["low_res"].startswith("640x360") and it["kbps"] == 900
+    _fake_video(monkeypatch, {"url": "https://www.youtube.com/watch?v=c_E8tGicR64", "duration_s": 400,
+                              "max_height": 480, "channel": "European Parliament"})
+    calls.clear()
+    calls.append(None)  # no failure this time: this video's best is 480p, so 480p is asked for, not refused
+    footage.cut_clip(st, "https://www.youtube.com/watch?v=c_E8tGicR64", 60, 8, "vote", "w")
+    assert calls[1][calls[1].index("-f") + 1].startswith("bv*[height>=?480][width>=?480]")
+    assert footage.with_event_age(st, {"max_height": 480, "url": "u"})["quality_warning"].startswith("LOW-RES")

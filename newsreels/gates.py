@@ -28,7 +28,7 @@ from .config import load_settings
 DEFAULTS = {
     "min_reel_s": 15.0, "min_distinct": 5, "max_item_share": 0.30, "max_static_share": 0.30, "dark_luma": 22.0,
     "max_nonofficial_clip_s": 6.0, "max_source_share": 0.50, "max_match_run": 3,
-    "max_upscale_warn": 3.0, "max_upscale_fail": 4.0, "max_boxed_share": 0.45, "max_subject_lost": 0.25,
+    "max_upscale_warn": 2.7, "max_upscale_fail": 4.0, "max_boxed_share": 0.45, "max_subject_lost": 0.25,
     "max_dark_s": 2.0,
 }
 STATIC = {"logo", "building"}
@@ -136,6 +136,8 @@ def strength(m: dict | None, markets: bool = False) -> float:
     s += 1.0 if m.get("faces") else 0.0
     s += 0.5 if m.get("kind") == "clip" else 0.0
     s -= 0.75 * len(SOFT_PROBLEMS & set(label(m).get("problems") or []))
+    from .media_quality import quality_of
+    s -= {"low": 0.75, "poor": 1.5}.get(quality_of(m).get("tier") or "good", 0.0)  # soft: a weak opening/cover
     return s
 
 
@@ -490,11 +492,13 @@ def framing(tl: dict, info: dict[str, dict]) -> tuple[list[tuple[str, str, str]]
     """Findings and metrics for a built timeline: broken shots, faces cut by the crop, clip subjects lost,
     enlargement, boxed (contain/stack) share, a boxed or dark opening."""
     from .bench import _shot_quality
+    from .media_quality import quality_of, tier
     out: list[tuple[str, str, str]] = []
     shots = tl.get("shots") or []
     total = float(tl.get("duration") or 0) or 1.0
     narr = float(tl.get("narrationEnd") or total)
-    boxed = dark = 0.0
+    boxed = dark = low_s = 0.0
+    low_ids: set[str] = set()
     worst_up, cut_faces, lost, samples = 1.0, 0, 0, 0
     soft: dict[str, list[str]] = {}
     for j, sh in enumerate(shots):
@@ -520,6 +524,12 @@ def framing(tl: dict, info: dict[str, dict]) -> tuple[list[tuple[str, str, str]]
         dark += d if is_dark(m) else 0.0
         up = shot_upscale(sh, m)
         worst_up = max(worst_up, up)
+        t = tier(m)
+        if t in ("low", "poor") and (t == "poor" or sh.get("fit") != "contain"):
+            low_s += d
+            if mid not in low_ids:
+                low_ids.add(mid)
+                soft.setdefault("low_res", []).append(f"{j + 1} ({mid} {quality_of(m).get('why') or 'blurry'})")
         if up > float(cfg("max_upscale_fail")):
             out.append(("upscale", "defect", f"{tag} enlarges its source {up:.1f}x (blocky); limit "
                         f"{float(cfg('max_upscale_fail')):.1f}x"))
@@ -539,6 +549,8 @@ def framing(tl: dict, info: dict[str, dict]) -> tuple[list[tuple[str, str, str]]
                 soft.setdefault("subject_lost", []).append(f"{j + 1} ({mid}, {q['lost'] / q['n']:.0%})")
     # per-shot soft findings: one line each, listing the shots (a crowd clip repeated 4 times is one note)
     what = {"upscale": f"source enlarged more than {float(cfg('max_upscale_warn')):.1f}x (may look soft) in shot(s)",
+            "low_res": "low-resolution source on screen (soft on a phone; a sharper photo/clip would be better) in "
+                       "shot(s)",
             "face_cut": "face(s) cut off by the crop in shot(s)",
             "subject_lost": "the clip's subject is outside the crop for much of shot(s)"}
     for code, rows in soft.items():
@@ -554,7 +566,7 @@ def framing(tl: dict, info: dict[str, dict]) -> tuple[list[tuple[str, str, str]]
         out.append(("dark", "warn", f"{dark:.1f}s of dark footage on screen"))
     metrics = {"max_upscale": round(worst_up, 2), "boxed_share": round(boxed / narr, 3) if narr else 0.0,
                "faces_cut": cut_faces, "subject_lost": round(lost / samples, 3) if samples else 0.0,
-               "dark_s": round(dark, 1)}
+               "dark_s": round(dark, 1), "low_res_s": round(low_s, 1)}
     return out, metrics
 
 

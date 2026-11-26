@@ -108,3 +108,33 @@ def test_media_target_counts_shot_units_and_items_other_reels_already_show(tmp_p
     idx = media.media_index(st)
     assert idx[0]["run_reuse"].startswith("y") and "run_reuse" not in idx[1] and not idx[0].get("blocked")
     assert any("gives 2 different shots" in p for p in media.assess(st)[0])  # it no longer counts
+
+
+def test_low_resolution_items_count_less_and_the_supervisor_asks_for_sharper_ones(tmp_path, monkeypatch):
+    from newsreels.media_quality import item_quality
+    assert item_quality({"kind": "clip", "px": [1920, 1080]})["tier"] == "good"
+    assert item_quality({"kind": "clip", "px": [1280, 720]})["tier"] == "low"       # 2.7x to fill 9:16
+    assert item_quality({"kind": "clip", "px": [720, 1280]})["tier"] == "good"      # vertical 720p fills at 1.5x
+    assert item_quality({"kind": "image", "px": [1200, 675]})["tier"] == "low"      # the usual social card
+    assert item_quality({"kind": "image", "px": [640, 360]})["tier"] == "poor"
+    assert item_quality({"kind": "image", "px": [1200, 675], "graphic": True})["tier"] == "good"  # shown whole
+    assert item_quality({"kind": "clip", "px": [1920, 1080], "kbps": 150, "fps": 30})["tier"] == "low"
+    assert item_quality({"kind": "image"}) == {}
+    assert media.shot_units([{"kind": "image", "px": [2000, 1333]}, {"kind": "image", "px": [1200, 675]},
+                             {"kind": "clip", "duration": 12, "px": [1280, 720]}, {"kind": "image"}]) == 4
+    _limits(monkeypatch, **{"media.target_units": 4, "media.min_clips": 0})
+    kept = [{"id": f"c{i}", "shot": "market", "why": "", "path": f"images/{i}.jpg", "rights": "third_party"}
+            for i in range(4)]
+    st = _story(tmp_path, kept)
+    f = st.dir / "media" / "2026-11-17_x"
+    state = media.read_json(f / "_work" / "state.json")
+    state["cands"]["c0"].update(w=1200, h=675)
+    write_json(f / "_work" / "state.json", state)
+    problems, asks = media.assess(st)
+    assert any("gives 3 different shots" in p for p in problems)
+    assert any("m01 1200x675" in a and "sharper" in a for a in asks)
+    write_json(st.p("media", "upgrades.json"), {f"media/2026-11-17_x/{kept[0]['path']}": {
+        "url": "https://a/x.jpg?w=1200", "to": "https://a/x.jpg", "from_size": [1200, 675], "size": [2400, 1350]}})
+    idx = media.media_index(st)
+    assert (idx[0]["width"], idx[0]["height"], idx[0]["upgraded_from"]) == (2400, 1350, "1200x675")
+    assert media.assess(st) == ([], [])

@@ -157,12 +157,13 @@ def _repeats(shots: list[dict], idx: dict[str, dict], dur: float) -> dict:
 
 
 def score(timeline: dict, media: list[dict]) -> dict:
+    from .media_quality import tier
     from .reframe import STACK_H, cover_scale
     idx = {m["id"]: m for m in media}
     shots = timeline.get("shots") or []
     dur = float(timeline.get("duration") or 0) or 1.0
     per: dict[str, float] = {}
-    video = cards = contain = stack = 0.0
+    video = cards = contain = stack = low_s = 0.0
     upscale, repeats = 1.0, 0
     tot = {"cut": 0, "cut_p0": 0, "lost": 0, "lost_p0": 0, "n": 0}
     clip_cut = 0
@@ -190,6 +191,9 @@ def score(timeline: dict, media: list[dict]) -> dict:
                 tot[k] += q[k]
             if sh.get("kind") == "video":
                 clip_cut += q["cut"]
+            t = tier(m)
+            if t == "poor" or (t == "low" and sh.get("fit") != "contain"):
+                low_s += d
         if j and shots[j - 1].get("media") == mid and sh.get("kind") == "image":
             repeats += 1
     first = shots[0] if shots else {}
@@ -201,7 +205,7 @@ def score(timeline: dict, media: list[dict]) -> dict:
             "contain_share": round(contain / dur, 3), "stack_share": round(stack / dur, 3), "back_to_back": repeats,
             "faces_cut": tot["cut"], "faces_cut_p0": tot["cut_p0"], "clip_faces_cut": clip_cut,
             "subject_samples": tot["n"], "subject_lost": tot["lost"], "subject_lost_p0": tot["lost_p0"],
-            "max_upscale": round(upscale, 2),
+            "max_upscale": round(upscale, 2), "low_res_s": round(low_s, 1),
             "opening": "card" if first.get("kind") in (None, "card") else
                        ("graphic" if first.get("graphic") else first.get("kind"))}
 
@@ -285,6 +289,7 @@ def summary(res: dict[str, dict]) -> dict:
            "reels_with_repeats": sum(r.get("photo_repeats", 0) > 0 or r.get("replayed_s", 0) > 0.5 for r in ok),
            "units": avg("units"),
            "clip_faces_cut": tot("clip_faces_cut"), "over_2_5x": sum(r["max_upscale"] > 2.5 for r in ok),
+           "low_res_s": avg("low_res_s"), "reels_with_low_res": sum(r.get("low_res_s", 0) > 0 for r in ok),
            "weak_opening": sum(r["opening"] in ("card", "graphic") for r in ok)}
     samples = tot("subject_samples")
     if samples:

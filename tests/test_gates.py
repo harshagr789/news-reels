@@ -179,7 +179,8 @@ def test_framing_checks():
     assert any("outside 0-1" in m for m in defects)
     assert any(c == "hook_boxed" for c, _, _ in found)
     assert any(c == "upscale" and "shot(s) 1 (a 3.4x)" in m for c, _, m in found)   # 300x200 in a 1080x640 box: 3.2x x 1.05
-    assert metrics["boxed_share"] > 0
+    assert any(c == "low_res" and lv == "warn" and "1 (a 300x200 is thumbnail-sized" in m for c, lv, m in found)
+    assert metrics["boxed_share"] > 0 and metrics["low_res_s"] == 3.0
 
 
 def test_cover_pick_prefers_the_event_and_faces():

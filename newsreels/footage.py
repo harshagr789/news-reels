@@ -375,6 +375,9 @@ def youtube_search(story: Story | None, query: str, channel: str | None = None, 
         try:
             info = video_info(story, r["url"])
             r.update({k: info.get(k) for k in ("published", "width", "height", "vertical", "max_height")})
+            lr = low_res_flag(info.get("max_height"))
+            if lr:
+                r["flags"].append(lr)
         except Exception as e:  # noqa: BLE001
             r["details_error"] = str(e)[:160]
             break  # YouTube is pushing back: stop asking
@@ -537,7 +540,19 @@ def with_event_age(story: Story | None, info: dict) -> dict:
     out["source"] = "BLOCKED: " + c["blocked"] if c.get("blocked") else c.get("origin") if c.get("listed") else \
         "unlisted"
     out["storyboard_available"] = bool(info.get("storyboard"))
+    lr = low_res_flag(info.get("max_height"))
+    if lr:
+        out["quality_warning"] = lr
     return out
+
+
+def low_res_flag(best: int | None) -> str | None:
+    """A warning for a video whose best format is below media.quality.min_short_px (short side)."""
+    from .media_quality import qcfg
+    if best and int(best) < int(qcfg("min_short_px", 720)):
+        return (f"LOW-RES: the best version of this video is {int(best)}p; it looks soft full-screen. Prefer a "
+                "1080p+ source of the same moment (the original upload, the organiser's channel)")
+    return None
 
 
 # ------------------------------------------------------------------ previews (storyboard / frame sheet)
@@ -629,12 +644,20 @@ def video_frames(path: Path, times: list[float]) -> list[tuple[float, object]]:
 
 def probe(path: Path) -> dict:
     p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                        "stream=width,height:format=duration", "-of", "json", str(path)],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+                        "stream=width,height,bit_rate,avg_frame_rate:format=duration,bit_rate", "-of", "json",
+                        str(path)], capture_output=True, text=True, encoding="utf-8", errors="replace")
     j = json.loads(p.stdout or "{}")
     st = (j.get("streams") or [{}])[0]
+    fmt = j.get("format") or {}
+    try:
+        a, b = (float(x) for x in str(st.get("avg_frame_rate") or "0/1").split("/"))
+        fps = round(a / b, 2) if b else None
+    except ValueError:
+        fps = None
+    br = st.get("bit_rate") or fmt.get("bit_rate")
     return {"width": st.get("width") or 0, "height": st.get("height") or 0,
-            "duration": float((j.get("format") or {}).get("duration") or 0)}
+            "duration": float(fmt.get("duration") or 0), "kbps": int(br) // 1000 if str(br or "").isdigit() else None,
+            "fps": fps or None}
 
 
 def storyboard(story: Story, url: str, start: float = 0, end: float | None = None, n: int = 20,
@@ -721,8 +744,12 @@ def _origin(origin: str | None, official: bool, cls: dict, fallback: str) -> str
 
 def cut_clip(story: Story, url: str, start: float, length: float, shot: str, why: str, *, origin: str | None = None,
              official: bool = False, credit: str | None = None, generic: bool = False, download=None) -> dict:
-    """Download only [start, start+length] (<=1080p) into media/extra/clips and record it. The download goes to
-    a temporary name; the id is assigned and the file renamed under the extra.json lock afterwards."""
+    """Download only [start, start+length] at the best resolution up to footage.max_height into media/extra/clips
+    and record it. Formats below media.quality.min_short_px (or below the best the video has) are refused at first,
+    so a client that only offers a low-resolution fallback makes yt-dlp try the next one; a low-resolution copy is
+    kept only when nothing sharper downloads, and is marked `low_res`. The download goes to a temporary name; the
+    id is assigned and the file renamed under the extra.json lock afterwards."""
+    from . import media_quality
     info = video_info(story, url)
     cls = classify(info.get("channel", ""), info.get("handle") or "", info.get("url", url))
     if not cls.get("blocked") and blocked_domain(url):
@@ -738,14 +765,28 @@ def cut_clip(story: Story, url: str, start: float, length: float, shot: str, why
     d = extra_dir(story) / "clips"
     d.mkdir(parents=True, exist_ok=True)
     tmp = _tmp_stem(d)
-    h = int(cfg("max_height", 1080))
+    h = int(cfg("max_height", 2160))
+    best = int(info.get("max_height") or 0)
+    floor = min(int(media_quality.qcfg("min_short_px", 720)), best or 10 ** 6, h)
+    fallback = False
     try:
         if download:
             download(tmp, start, end)
         else:
-            ytdlp(["-f", "bv*+ba/b", "-S", f"res:{h},vcodec:h264,acodec:aac", "--download-sections",
-                   f"*{start}-{end}", "--force-keyframes-at-cuts", "--merge-output-format", "mp4",
-                   "-o", str(tmp) + ".%(ext)s"], canonical(url), timeout=900)
+            def fetch(fmt: str):
+                ytdlp(["-f", fmt, "-S", media_quality.video_sort(h), "--download-sections", f"*{start}-{end}",
+                       "--force-keyframes-at-cuts", "--downloader-args", "ffmpeg_o:" + " ".join(
+                           media_quality.cut_encode()), "--merge-output-format", "mp4",
+                       "-o", str(tmp) + ".%(ext)s"], canonical(url), timeout=1800)
+            try:
+                fetch(media_quality.video_format(floor))
+            except RuntimeError as e:
+                if not FORMAT_ERR.search(str(e)):
+                    raise
+                fallback = True  # last resort: whatever resolution the source gives
+                for p in d.glob(tmp.name + "*"):
+                    p.unlink(missing_ok=True)
+                fetch(media_quality.video_format())
         got = [p for p in d.glob(tmp.name + ".*") if p.suffix not in (".part", ".ytdl")]
         if not got:
             raise RuntimeError("the download produced no file")
@@ -768,6 +809,12 @@ def cut_clip(story: Story, url: str, start: float, length: float, shot: str, why
                     "start": start, "end": round(start + meta["duration"], 2), "duration": round(meta["duration"], 2),
                     "width": meta["width"], "height": meta["height"], "vertical": meta["height"] > meta["width"],
                     "generic": generic, "added": now_iso()}
+            for k in ("kbps", "fps"):
+                if meta.get(k):
+                    item[k] = meta[k]
+            q = media_quality.item_quality({**item, "kind": "clip"})
+            if q.get("tier") in ("low", "poor"):
+                item["low_res"] = q["why"] + (" (the sharpest format that downloaded)" if fallback else "")
             if "days_after_event" in age:
                 item["days_after_event"] = age["days_after_event"]
             data["items"].append(item)
@@ -944,17 +991,24 @@ def page_media(story: Story, url: str, fetch=None) -> dict:
 
 def add_photo(story: Story, image_url: str, shot: str, why: str, *, page: str = "", credit: str | None = None,
               origin: str | None = None, official: bool = False, generic: bool = False, get=None) -> dict:
-    """Download a photo (credit kept, overlay parameters stripped) into media/extra/images and record it."""
-    from PIL import Image
+    """Download a photo (credit kept, overlay parameters stripped) into media/extra/images and record it. When the
+    URL is a small rendition (CDN size parameters, a thumbnail path), the biggest verified rendition of the same
+    picture is saved instead (media_quality.upgrade_image)."""
+    from . import media_quality
     clean = strip_overlay_params(image_url)
     cls = classify(credit or "", "", page or image_url)
     if not cls.get("blocked") and blocked_domain(clean):
         cls = classify(url=clean)
     if cls.get("blocked"):
         raise RuntimeError(f"blocked source ({credit or domain(page or clean)}): {cls['blocked']}")
-    content = (get or (lambda u: _get(u, referer=page, raw=True).content))(clean)
-    im = Image.open(io.BytesIO(content))
-    im.load()
+    fetch = get or (lambda u: _get(u, referer=page, raw=True).content)
+    content = fetch(clean)
+    im = media_quality._open(content)
+    small = list(im.size)
+    up = media_quality.upgrade_image(clean, content, fetch)
+    hq = None
+    if up:
+        hq, content, im = strip_overlay_params(up["url"]), up["data"], up["image"]
     w, h = im.size
     if min(w, h) < int(cfg("min_photo_px", 600)):
         raise RuntimeError(f"too small ({w}x{h}); the short side must be at least {cfg('min_photo_px', 600)} px")
@@ -962,7 +1016,7 @@ def add_photo(story: Story, image_url: str, shot: str, why: str, *, page: str = 
     d.mkdir(parents=True, exist_ok=True)
     tmp = _tmp_stem(d).with_suffix(".jpg")
     try:
-        im.convert("RGB").save(tmp, "JPEG", quality=92)
+        w, h = media_quality.save_image(im, content, tmp)
         with extra_txn(story) as data:
             known = next((p for pg in data["pages"].values() for p in pg.get("photos", []) if p["url"] == clean), {})
             pg = data["pages"].get(page, {})
@@ -977,6 +1031,8 @@ def add_photo(story: Story, image_url: str, shot: str, why: str, *, page: str = 
                     "width": w, "height": h, "generic": generic, "added": now_iso()}
             if known.get("file_or_representative"):
                 item["file_or_representative"] = True
+            if hq:
+                item.update(image_url_hq=hq, upgraded_from=f"{small[0]}x{small[1]}")
             data["items"].append(item)
         return item
     finally:
@@ -997,7 +1053,10 @@ def extra_items(story: Story) -> list[dict]:
         if x["kind"] == "clip":
             it.update(duration=x.get("duration"), vertical=bool(x.get("vertical")), width=x.get("width", 0),
                       height=x.get("height", 0))
+            it.update({k: x[k] for k in ("kbps", "fps") if x.get(k)})
         else:
             it.update(width=x.get("width", 0), height=x.get("height", 0))
+        if x.get("upgraded_from"):
+            it["upgraded_from"] = x["upgraded_from"]
         out.append(it)
     return out
