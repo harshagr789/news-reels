@@ -323,7 +323,7 @@ remain. Code: `newsreels/clips.py`; template: `remotion/src/ClipReel.tsx` (own e
 # which keeps only videos with a story for a general audience and briefs the editor on each
 # (scan stops reading a channel at its first upload older than --days; --no-picker ranks by views per day)
 .\.venv\Scripts\python.exe -m newsreels clip scan --days 3
-.\.venv\Scripts\python.exe -m newsreels clip auto --n 2 [--inbox] [--account politics]
+.\.venv\Scripts\python.exe -m newsreels clip auto --n 2 [--inbox] [--account tech]   # --account tech: AI/tech reels (YouTube on Harsh's channel)
 # re-run a clip from a stage (e.g. another layout or headline; --from moment asks the editor and judge again;
 # --cover pins the cover second through re-cuts; "hold" in clip.json overrides holds it for review on purpose)
 .\.venv\Scripts\python.exe -m newsreels clip redo <clip folder> --from frame --layout contain
