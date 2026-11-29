@@ -42,6 +42,7 @@ HEADLINE = {"plain": {"top": 210, "width": 860, "size": (82, 72, 72), "lh": 1.14
                      "factor": 0.62, "word_extra": 22, "line_extra": 10}}
 STAT_H = {"plain": 186, "bold": 262}   # stat card height (value, label, padding)
 VISUAL_ZONE = (470, 1200)              # visual panels (Visuals.tsx PANEL_TOP and below)
+LABEL_ZONE = (1190, 1335)              # lower-third labels (NewsReel.tsx LABEL_TOP, Name/Location Lower Third)
 # Shade gradient over every shot (NewsReel.tsx): (position 0-1 of the height, black alpha)
 SHADE = [(0.0, 0.72), (0.26, 0.25), (0.40, 0.0), (0.52, 0.05), (0.70, 0.6), (1.0, 0.82)]
 
@@ -295,9 +296,13 @@ def headline_bottom(seg: dict, style: str, badge: str = "") -> float:
 
 
 def obstacles(c: dict, segments: list[dict], visuals: list[dict], style: str,
-              badge: str) -> list[tuple[float, float]]:
+              badge: str, shots: list[dict] | None = None) -> list[tuple[float, float]]:
     """Vertical bands (px) other text covers while caption c is on screen."""
     out: list[tuple[float, float]] = [(0, TAG_ZONE)]
+    for sh in shots or []:
+        lb = sh.get("label")
+        if lb and lb["at"] < c["end"] and c["start"] < lb["until"]:
+            out.append(LABEL_ZONE)
     for i, g in enumerate(segments):
         if g["start"] < c["end"] and c["start"] < g["end"]:
             out.append((HEADLINE["bold" if style == "bold" else "plain"]["top"],
@@ -328,7 +333,7 @@ def place(captions: list[dict], shots: list[dict], media: dict, segments: list[d
         tw = max(text_width(x) for x in lines)
         x0, x1 = W / 2 - tw / 2, W / 2 + tw / 2
         low = CAPTION_BOTTOM - h
-        bands = obstacles(c, segments, visuals, style, badge)
+        bands = obstacles(c, segments, visuals, style, badge, shots)
         mid = (c["start"] + c["end"]) / 2
         si = shot_index(shots, mid)
         pref, anchor = low, "low"

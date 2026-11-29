@@ -130,14 +130,15 @@ def cut_frames(diff, cuts, fps: float, rate: int = 30) -> dict[int, float]:
     return out
 
 
-def text_lines(gray) -> list[tuple[float, float, float, float]]:
+def text_lines(gray, max_h: float = 0.075) -> list[tuple[float, float, float, float]]:
     """Text-like lines in a small gray frame: [x, y, w, h] normalised. Letters are small blobs, brighter or darker
     than what is around them (top-hat / black-hat), of similar height; four or more of them side by side make a
-    line. (Ribbons and panel borders are not letter-shaped; the callers also require a line to sit still.)"""
+    line. (Ribbons and panel borders are not letter-shaped; the callers also require a line to sit still.)
+    `max_h`: tallest letter as a share of the frame height (raise it to find big graphic type)."""
     import cv2
     import numpy as np
     h, w = gray.shape
-    k = cv2.getStructuringElement(cv2.MORPH_RECT, (max(9, h // 22), max(9, h // 22)))
+    k = cv2.getStructuringElement(cv2.MORPH_RECT, (max(9, int(h * max_h * 0.6)), max(9, int(h * max_h * 0.6))))
     out = []
     for img in (cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, k), cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, k)):
         bw = (img >= 55).astype(np.uint8)
@@ -145,7 +146,7 @@ def text_lines(gray) -> list[tuple[float, float, float, float]]:
         if n < 5:
             continue
         hs, ws, area = st[:, 3], st[:, 2], st[:, 4]
-        ok = (hs >= max(3, 0.011 * h)) & (hs <= 0.075 * h) & (ws <= 3.2 * hs + 2) & (area >= 5)
+        ok = (hs >= max(3, 0.011 * h)) & (hs <= max_h * h) & (ws <= 3.2 * hs + 2) & (area >= 5)
         ok[0] = False
         ids = np.nonzero(ok)[0]
         if len(ids) < 4:
@@ -160,7 +161,7 @@ def text_lines(gray) -> list[tuple[float, float, float, float]]:
         for j in range(1, m):
             x, y, bw_, bh = (int(v) for v in lst[j][:4])
             mine = ids[owner == j]
-            if counts[j] < 4 or bw_ < 0.04 * w or bw_ < 2.5 * bh or bh > 0.1 * h:
+            if counts[j] < 4 or bw_ < 0.04 * w or bw_ < 2.5 * bh or bh > max(0.1, 1.35 * max_h) * h:
                 continue
             hh = hs[mine]
             if float(hh.std()) > 0.45 * float(hh.mean()):

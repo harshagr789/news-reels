@@ -44,7 +44,7 @@ def test_good_plan_passes(tmp_path):
 
 
 def test_plan_problems_are_caught(tmp_path):
-    st = _story(tmp_path)
+    st = _story(tmp_path, cards=False)
     errs, _, _ = _video(st, [
         {"onscreen": "Apple may launch iPad", "shots": [{"media": "m3"}, {"media": "m4", "anchor": "iPad"},
                                                         {"media": "m2", "anchor": "MacBook"}, {"media": "m1"}]},
@@ -88,9 +88,9 @@ def test_apply_video_uses_director_plan_and_cards_only_when_on(tmp_path):
     assert script["segments"][0]["onscreen"] == "OLD"  # input untouched
     # no director plan: script as written, minus cards unless switched on
     assert "visuals" not in video.apply_video(script, None, cards=False)["segments"][0]
+    assert video.cards_enabled(st) is True            # on by default (settings video.cards), at most 2 per reel
+    video.set_cards(st, False)
     assert video.cards_enabled(st) is False
-    video.set_cards(st, True)
-    assert video.cards_enabled(st) is True
 
 
 def test_disclaimer_headlines_and_text_card_shots(tmp_path):

@@ -47,6 +47,20 @@ Report a logo or overlay only when:
 - it is a stock-photo watermark (Getty, Shutterstock, Alamy, iStock, Adobe Stock ...) across the
   picture: those are always a failure.
 
+## Our own graphics: what is intended
+
+- **Maps.** A dark locator map with markers, a drawn route and a small tag is ours (OpenStreetMap; the
+  credit line and "Route approximate" are required). Check that the places shown are the ones the voice
+  names and that the labels are spelled right. A map is not a "text card"; it must not open the reel.
+- **Lower thirds.** A name bar (name over role) or a place pin with a name is ours. Check that it names
+  the person or place actually on screen; "File" in it means old footage, which is intended.
+- **Blurred patches.** A soft blurred rectangle where the source had its own subtitles, a graphic or a
+  name strap is intended (it keeps their text from competing with ours). Report it only if it covers a
+  face or the subject, or if the source's text is still readable.
+- **Underlined words** in the headline and **slide/wipe transitions** between segments are intended.
+- **Numbers appear at their final value** (no count-up). A stat that shows a different number from the
+  script at any second is a real error.
+
 ## Verdict
 
 Write `render/review.json` and nothing else:

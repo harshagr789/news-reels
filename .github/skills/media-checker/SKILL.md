@@ -43,7 +43,8 @@ person | action | crowd | place | building | logo | product | screen | chart | d
 - `other_event` - a different match, meeting, launch or year than the story's (check scorebugs: teams,
   score, innings, "TARGET", tournament; captions; lower-thirds; banners; dates on screen).
 - `stale` - file/archive footage presented as the event (uploaded well before the event date: see
-  `days_after_event`; "FILE" or "REPRESENTATIVE" tags).
+  `days_after_event`; "FILE" or "REPRESENTATIVE" tags). The item is kept as file footage (context lines
+  only, tagged "File" on screen), not deleted, so say what it really shows in the note.
 - `wrong_person` - the person shown is not who the shot claims (judge by captions, names on screen, jersey
   names and the page, never by face alone; if nothing confirms who it is and it matters, use this).
 - `wrong_product` - a different model/variant (Edge 70 vs Edge 70 Neo), a competitor's product.

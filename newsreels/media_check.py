@@ -22,7 +22,8 @@ CATEGORY = ("person", "action", "crowd", "place", "building", "logo", "product",
 PROBLEMS = {  # problem -> blocks the item?
     "studio": True,            # anchor/studio/talking-head package instead of the event
     "other_event": True,       # shows a different match/meeting/launch than the story's
-    "stale": True,             # file/archive footage presented as the event
+    "stale": True,             # file/archive footage presented as the event (media.stale_blocks: false
+                               # keeps it as file footage: context only, tagged "File" under the event lines)
     "wrong_person": True,
     "wrong_product": True,
     "ai_made": True,           # AI-generated, concept or "leaked" renders
@@ -34,7 +35,7 @@ PROBLEMS = {  # problem -> blocks the item?
     "file_label": False,        # labelled FILE/REPRESENTATIVE: usable only as context, never as the event
 }
 TEXT = ("yes", "no", "none")
-ORIGIN_RANK = {"official": 0, "wire": 1, "news": 2, "creator": 3, "social": 4, "fan": 5, "web": 6}
+ORIGIN_RANK = {"official": 0, "wire": 1, "news": 2, "commons": 3, "creator": 3, "social": 4, "fan": 5, "web": 6}
 
 
 def check_path(story: Story) -> Path:
@@ -70,7 +71,8 @@ def verdict(lab: dict | None) -> str | None:
         return None
     if lab.get("relevance") == "wrong":
         return "judged wrong for this story"
-    hard = [p for p in lab.get("problems") or [] if PROBLEMS.get(p)]
+    stale_blocks = bool(load_settings().get("media.stale_blocks", False))
+    hard = [p for p in lab.get("problems") or [] if PROBLEMS.get(p) and (p != "stale" or stale_blocks)]
     if hard:
         return "check: " + ", ".join(hard)
     if lab.get("text_matches") == "no":
@@ -83,6 +85,8 @@ def apply_checks(story: Story, items: list[dict]) -> None:
     for it in items:
         lab = checks.get(it["path"])
         it["check"] = lab
+        if lab and {"stale", "file_label"} & set(lab.get("problems") or []):
+            it["file_only"] = True   # archive / FILE footage: context only, never the event itself
         why = verdict(lab)
         if why:
             it["blocked"] = True

@@ -12,11 +12,21 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
-import type {Box, Brand, Caption, Segment, Shot, Stat, Timeline} from './types';
+import {Video} from '@remotion/media';
+import {colorCorrection} from '@remotion/effects/color-correction';
+import {regionBlur} from '@remotion/effects/region-blur';
+import {TransitionSeries, linearTiming, type TransitionPresentation} from '@remotion/transitions';
+import {fade} from '@remotion/transitions/fade';
+import {slide} from '@remotion/transitions/slide';
+import {wipe} from '@remotion/transitions/wipe';
+import type {Box, Brand, Caption, Label, Segment, Shot, Stat, Timeline} from './types';
 import {BODY, HEAD} from './fonts';
 import {CleanCaption, SOURCES_TOP_CLEAN} from './CleanCaption';
 import {PlainCaption, PlainEndCard, PlainHeadline, PlainSources, PlainStat, PlainTopBar} from './Plain';
 import {VisualLayer} from './Visuals';
+import {MapShot} from './MapShot';
+import {NameLowerThird} from './name-lower-third.element';
+import {LocationLowerThird} from './location-lower-third.element';
 
 export {BODY, HEAD};
 
@@ -24,7 +34,38 @@ export {BODY, HEAD};
 const HEADLINE_TOP = 230;
 const STAT_TOP = 800;
 const CAPTION_Y = 1140;
-const XFADE = 6;
+// lower-third band (newsreels/captions.py LABEL_ZONE keeps subtitles out of it)
+const LABEL_TOP = 1190;
+// frames each transition into a shot takes; the incoming shot still starts on its word (the outgoing one runs on)
+const TRANSITION_FRAMES: Record<string, number> = {fade: 6, slide: 10, wipe: 10};
+
+const presentation = (kind: string) => (kind === 'slide' ? slide({direction: 'from-right'})
+  : kind === 'wipe' ? wipe({direction: 'from-left'}) : fade()) as TransitionPresentation<Record<string, unknown>>;
+
+const ShotTrack: React.FC<{t: Timeline}> = ({t}) => {
+  const {fps} = useVideoConfig();
+  const f = (s: number) => Math.round(s * fps);
+  const startOf = (i: number) => (i < t.shots.length ? f(t.shots[i].start) : t.durationInFrames);
+  const items: React.ReactNode[] = [];
+  t.shots.forEach((sh, i) => {
+    const span = startOf(i + 1) - startOf(i);
+    if (span < 1) return;
+    const next = t.shots[i + 1];
+    const nextSpan = next ? startOf(i + 2) - startOf(i + 1) : 0;
+    const tf = next && TRANSITION_FRAMES[next.transition] && nextSpan >= 1
+      ? Math.max(0, Math.min(TRANSITION_FRAMES[next.transition], nextSpan, span)) : 0;
+    items.push(
+      <TransitionSeries.Sequence key={`s${i}`} durationInFrames={span + tf}>
+        <ShotLayer shot={sh} brand={t.brand} punchAmt={t.punch ?? 1.015} />
+      </TransitionSeries.Sequence>,
+    );
+    if (tf > 0 && next) {
+      items.push(<TransitionSeries.Transition key={`t${i}`} presentation={presentation(next.transition)}
+        timing={linearTiming({durationInFrames: tf})} />);
+    }
+  });
+  return <TransitionSeries>{items}</TransitionSeries>;
+};
 
 export const NewsReel: React.FC<Timeline> = (t) => {
   const {fps} = useVideoConfig();
@@ -34,17 +75,7 @@ export const NewsReel: React.FC<Timeline> = (t) => {
   const clean = t.captionStyle === 'clean';
   return (
     <AbsoluteFill style={{backgroundColor: '#0b0d12'}}>
-      {t.shots.map((sh, i) => {
-        const from = f(sh.start);
-        const next = t.shots[i + 1];
-        const extra = next && next.transition === 'fade' ? XFADE : 0;
-        const dur = Math.max(1, (next ? f(sh.end) : t.durationInFrames) - from + extra);
-        return (
-          <Sequence key={`s${i}`} from={from} durationInFrames={dur} layout="absolute-fill">
-            <ShotLayer shot={sh} brand={t.brand} first={i === 0} punchAmt={t.punch ?? 1.015} />
-          </Sequence>
-        );
-      })}
+      <ShotTrack t={t} />
       <Shade />
       {(t.visuals || []).map((v, i) => {
         const from = f(v.start);
@@ -86,6 +117,16 @@ export const NewsReel: React.FC<Timeline> = (t) => {
           <Credit text={sh.credit} />
         </Sequence>
       ) : null)) : null}
+      {t.shots.filter((sh) => sh.label).map((sh, i) => {
+        const lb = sh.label as Label;
+        const from = f(lb.at);
+        return (
+          <Sequence key={`lb${i}`} from={from} durationInFrames={Math.max(1, Math.min(endFrame, f(lb.until)) - from)}
+            layout="absolute-fill">
+            <LowerThird label={lb} brand={t.brand} />
+          </Sequence>
+        );
+      })}
       {t.captions.map((c, i) => {
         const from = f(c.start);
         return (
@@ -109,13 +150,24 @@ export const NewsReel: React.FC<Timeline> = (t) => {
   );
 };
 
+// ------------------------------------------------------------------ lower thirds (remotion Elements)
+const LowerThird: React.FC<{label: Label; brand: Brand}> = ({label, brand}) => (
+  <AbsoluteFill>
+    <div style={{position: 'absolute', left: 72, top: LABEL_TOP}}>
+      {label.kind === 'place'
+        ? <LocationLowerThird location={label.title} detail={label.sub || ''} accent={brand.accent} />
+        : <NameLowerThird fullName={label.title} role={label.sub || ''} accent={brand.accent}
+          accentText={brand.accent_text} />}
+    </div>
+  </AbsoluteFill>
+);
+
 // ------------------------------------------------------------------ visuals
-const ShotLayer: React.FC<{shot: Shot; brand: Brand; first: boolean; punchAmt: number}> = ({shot, brand, first, punchAmt}) => {
+const ShotLayer: React.FC<{shot: Shot; brand: Brand; punchAmt: number}> = ({shot, brand, punchAmt}) => {
   const frame = useCurrentFrame();
   const {durationInFrames, fps} = useVideoConfig();
   const p = interpolate(frame, [0, Math.max(durationInFrames, 20)], [0, 1], {extrapolateRight: 'clamp'});
-  const opacity = shot.transition === 'fade' && !first
-    ? interpolate(frame, [0, XFADE], [0, 1], {extrapolateRight: 'clamp'}) : 1;
+  const opacity = 1;  // fades, slides and wipes come from the TransitionSeries around the shot
   // hard cuts can land with a slight punch so the edit feels intentional (render.cut_punch; 1 = none)
   const punch = shot.transition === 'cut' && punchAmt > 1
     ? interpolate(frame, [0, 6], [punchAmt, 1], {extrapolateRight: 'clamp'}) : 1;
@@ -124,6 +176,9 @@ const ShotLayer: React.FC<{shot: Shot; brand: Brand; first: boolean; punchAmt: n
   const [ox, oy] = shot.origin || [0.5, 0.5];
   const origin = `${ox * 100}% ${oy * 100}%`;
 
+  if (shot.kind === 'map' && shot.map) {
+    return <MapShot shot={shot} brand={brand} opacity={opacity} />;
+  }
   if (shot.kind === 'card' || !shot.src) {
     return (
       <AbsoluteFill style={{opacity, background: 'radial-gradient(circle at 30% 25%, #2a3350 0%, #0b0d12 70%)'}}>
@@ -235,10 +290,20 @@ export const FramedShot: React.FC<{shot: Shot; zoom: number; p: number; opacity:
   const startFrom = Math.round(trim * fps);
   // the clip's own time now (the track is keyed in source seconds)
   const srcTime = trim + (shot.loop ? frame % len : frame) / fps;
+  // @remotion/effects on the picture: blur the source's own burned-in text, lift a dark item. The effects work in
+  // the element's UV space, which is the whole source frame here (objectFit fill), so mask boxes apply as they are.
+  const needsFx = !!shot.grade || !!(shot.masks && shot.masks.length);
+  const effects = needsFx ? [
+    ...(shot.grade ? [colorCorrection({exposure: shot.grade.exposure, shadows: shot.grade.shadows})] : []),
+    ...(shot.masks || []).filter((m) => !video || (m.from <= srcTime && srcTime < m.to)).map((m) => regionBlur({
+      topLeft: [m.box[0], m.box[1]], bottomRight: [m.box[2], m.box[3]], blurRadius: 70, feather: 14, roundness: 0.25})),
+  ] : undefined;
   const media = (style: React.CSSProperties, key: string) => {
     const st: React.CSSProperties = {position: 'absolute', objectFit: 'fill', maxWidth: 'none', ...style};
-    if (!video) return <Img key={key} src={src} style={st} />;
-    const el = <OffthreadVideo key={key} src={src} muted startFrom={startFrom} style={st} />;
+    if (!video) return <Img key={key} src={src} style={st} effects={effects} />;
+    const el = needsFx
+      ? <Video key={key} src={src} muted trimBefore={startFrom} objectFit="fill" style={st} effects={effects} />
+      : <OffthreadVideo key={key} src={src} muted startFrom={startFrom} style={st} />;
     return shot.loop ? <Loop key={`l${key}`} durationInFrames={len} layout="none">{el}</Loop> : el;
   };
   const view = (v: Rect, cam: [number, number], z: number, key: string) => {
@@ -363,29 +428,12 @@ const Headline: React.FC<{seg: Segment; brand: Brand; badge: string}> = ({seg, b
   );
 };
 
-function parseStat(v: string): {prefix: string; num: number; decimals: number; commas: boolean; suffix: string} | null {
-  const m = v.match(/^(.*?)(\d[\d,]*(?:\.\d+)?)(.*)$/);
-  if (!m) return null;
-  const raw = m[2];
-  return {prefix: m[1], num: parseFloat(raw.replace(/,/g, '')), decimals: (raw.split('.')[1] || '').length,
-    commas: raw.includes(','), suffix: m[3]};
-}
-
 const StatCard: React.FC<{stat: Stat; brand: Brand}> = ({stat, brand}) => {
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
   const pop = spring({frame, fps, config: {damping: 12, stiffness: 170}});
-  const k = interpolate(frame, [0, Math.round(0.45 * fps)], [0, 1], {extrapolateRight: 'clamp'});
-  const eased = 1 - Math.pow(1 - k, 3);
-  const ps = parseStat(stat.value);
-  const isYear = !!ps && Number.isInteger(ps.num) && ps.num >= 1900 && ps.num <= 2100 && !ps.commas;
-  let shown = stat.value;
-  if (ps && !isYear) {
-    const n = ps.num * eased;
-    const body = ps.commas ? n.toLocaleString('en-US', {minimumFractionDigits: ps.decimals, maximumFractionDigits: ps.decimals})
-      : n.toFixed(ps.decimals);
-    shown = `${ps.prefix}${body}${ps.suffix}`;
-  }
+  // shown as it is from its first frame: a count-up passes through numbers that are not in the story
+  const shown = stat.value;
   const arrow = stat.direction === 'up' ? '\u25B2' : stat.direction === 'down' ? '\u25BC' : '';
   const arrowColor = stat.direction === 'up' ? '#22E07A' : '#FF4D4D';
   return (

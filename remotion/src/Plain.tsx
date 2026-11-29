@@ -3,6 +3,7 @@ import {AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig} from
 import type {Brand, Caption, Segment, Stat, Timeline} from './types';
 import {BODY} from './fonts';
 import {SOURCES_TOP_CLEAN} from './CleanCaption';
+import {Underline} from '@remotion/rough-notation';
 
 // "Plain" look: calm sentence-case text, one readable phrase at a time, no boxes per word, no credits.
 const HEADLINE_TOP = 210;
@@ -25,10 +26,27 @@ export const PlainTopBar: React.FC<{t: Timeline}> = ({t}) => {
   );
 };
 
+// `hl` underlined (rough-notation) inside the headline text, drawn in over ~0.4 s once the headline is up
+const withHighlight = (text: string, hl: string | undefined, progress: number, color: string): React.ReactNode => {
+  const i = hl ? text.toLowerCase().indexOf(hl.toLowerCase()) : -1;
+  if (!hl || i < 0) return text;
+  return (
+    <>
+      {text.slice(0, i)}
+      <Underline progress={progress} color={color} strokeWidth={7} padding={{top: 4}} seed={7} iterations={1}
+        style={{display: 'inline'}}>
+        {text.slice(i, i + hl.length)}
+      </Underline>
+      {text.slice(i + hl.length)}
+    </>
+  );
+};
+
 export const PlainHeadline: React.FC<{seg: Segment; brand: Brand; badge: string; text: string}> = ({seg, brand, badge, text}) => {
   const frame = useCurrentFrame();
   const hook = seg.role === 'hook';
   const k = hook ? 1 : interpolate(frame, [0, 6], [0, 1], {extrapolateRight: 'clamp'});
+  const hl = interpolate(frame, [10, 22], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'});
   return (
     <AbsoluteFill>
       <div style={{position: 'absolute', top: HEADLINE_TOP, left: 72, right: 120, opacity: k,
@@ -42,35 +60,21 @@ export const PlainHeadline: React.FC<{seg: Segment; brand: Brand; badge: string;
         ) : null}
         <div style={{borderLeft: `6px solid ${brand.accent}`, paddingLeft: 22}}>
           <div style={{fontFamily: BODY, fontWeight: 800, fontSize: hook ? 82 : 72, lineHeight: 1.14, color: 'white',
-            textShadow: SHADOW, textWrap: 'balance'} as React.CSSProperties}>{text}</div>
+            textShadow: SHADOW, textWrap: 'balance'} as React.CSSProperties}>
+            {withHighlight(text, seg.highlight, hl, brand.accent)}
+          </div>
         </div>
       </div>
     </AbsoluteFill>
   );
 };
 
-function parseStat(v: string) {
-  const m = v.match(/^(.*?)(\d[\d,]*(?:\.\d+)?)(.*)$/);
-  if (!m) return null;
-  return {prefix: m[1], num: parseFloat(m[2].replace(/,/g, '')), decimals: (m[2].split('.')[1] || '').length,
-    commas: m[2].includes(','), suffix: m[3]};
-}
-
 export const PlainStat: React.FC<{stat: Stat}> = ({stat}) => {
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
   const pop = spring({frame, fps, config: {damping: 16, stiffness: 200}});
-  const ps = parseStat(stat.value);
-  const isYear = !!ps && Number.isInteger(ps.num) && ps.num >= 1900 && ps.num <= 2100 && !ps.commas;
-  let shown = stat.value;
-  if (ps && !isYear) {
-    const k = interpolate(frame, [0, Math.round(0.45 * fps)], [0, 1], {extrapolateRight: 'clamp'});
-    const n = ps.num * (1 - Math.pow(1 - k, 3));
-    const body = ps.commas
-      ? n.toLocaleString('en-US', {minimumFractionDigits: ps.decimals, maximumFractionDigits: ps.decimals})
-      : n.toFixed(ps.decimals);
-    shown = `${ps.prefix}${body}${ps.suffix}`;
-  }
+  // the value is shown as it is from its first frame: a count-up shows numbers that are not in the story
+  const shown = stat.value;
   const arrow = stat.direction === 'up' ? '\u2191' : stat.direction === 'down' ? '\u2193' : '';
   const arrowColor = stat.direction === 'up' ? '#34D399' : '#F87171';
   return (

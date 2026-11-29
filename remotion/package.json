@@ -8,11 +8,18 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@remotion/cli": "4.0.539",
-    "@remotion/google-fonts": "4.0.539",
+    "@remotion/cli": "4.0.545",
+    "@remotion/effects": "4.0.545",
+    "@remotion/google-fonts": "4.0.545",
+    "@remotion/layout-utils": "4.0.545",
+    "@remotion/media": "4.0.545",
+    "@remotion/rough-notation": "4.0.545",
+    "@remotion/transitions": "4.0.545",
+    "@turf/turf": "7.4.0",
+    "maplibre-gl": "6.19.0",
     "react": "19.1.0",
     "react-dom": "19.1.0",
-    "remotion": "4.0.539"
+    "remotion": "4.0.545"
   },
   "devDependencies": {
     "@types/react": "19.1.8",

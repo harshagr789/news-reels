@@ -94,11 +94,19 @@ PICTURE QUALITY - the reel is 1080x1920 and is watched full-screen on phones: sm
   last resort when no sharper copy of that moment exists - say so in --why.
 - Low-resolution items count as less than one shot unit towards the target below, so collect sharper ones.
 TARGET - enough DIFFERENT pictures that no photo or clip has to be shown twice. A reel is 12-14 shots of about
-3 s. Count shot units: every photo is 1, every clip is 1 per {unit_s:.0f} s of usable footage (a 12 s clip = 4);
-low-resolution items count half, thumbnails a quarter.
+3 s. Count shot units: every photo is 1; every clip is 1 per CAMERA SCENE it contains (a single continuous 8 s
+shot is 1, however long; a clip with three camera cuts is 3; a long pan or drone scene of 10 s+ counts 2) - showing
+the same scene again later reads as the same video. So prefer several short clips of DIFFERENT scenes (another
+angle, another moment, the crowd, the place, the people) over one long clip, and cut each `nr clip` to one scene.
+Low-resolution items count half, thumbnails a quarter.
 Collect at least {target_units} units: the event moment itself, a shot of each central person, at least {min_clips} video
 clips when footage of the event exists, and the places/products involved. Time is not a constraint: keep going
 until the target is met; stop only when the sources are genuinely exhausted (say so in the finish summary).
+BUDGET: ignore the skill's "Budget and limits" numbers (about 12 image searches and 8 video commands, 6-10 photos,
+2-3 clips per video, at most 9 clips): they are for a hand-made post. Here the target above decides when you stop;
+a long official video (press conference, keynote, explainer) may give 4-6 clips of different scenes.
+Photos of people and places: also search Wikimedia Commons with `nr commons "<person or place>"` (free licences,
+full-size files): add the one you pick with `nr add-photo <url> --page <file page> --credit "<credit it gives>"`.
 {run_used}
 
 STORY: {headline}
@@ -127,7 +135,9 @@ FOLLOWUP_PROMPT = """The pipeline supervisor checked your media folder:
 Keep working in the same story folder (do NOT run `nm start` again). {asks}
 Remember: real photos only, no watermarks; video from the subject's official pages/channels (`nm`) or from
 allow-listed news/organiser/creator sources with the `nr` footage tools (storyboard before download, the exact
-event and date, never a STALE or other-event video, no studio/anchor shots).
+event and date for footage presented as the event, no other-event video, no studio/anchor shots). Older uploads
+are fine as file footage or generic b-roll (say so in --why, pass --generic for b-roll): don't drop items you
+already kept unless the checker blocked them - this round is about ADDING different material.
 When done, run `nm finish --summary "..."` again."""
 
 def media_root(story: Story) -> Path:
@@ -195,14 +205,40 @@ def media_index(story: Story) -> list[dict]:
     return items
 
 
+def clip_scenes(m: dict) -> list[tuple[float, float]]:
+    """A clip's camera scenes [(start, end) s] from the cuts its analysis found (reframe.scene_cuts). Pieces shorter
+    than `media.scene_min_s` (a flash, a wipe, a cut burst) join the scene before them. Without cut data the clip
+    is taken as one scene: what a viewer sees as "the same video" when it comes back."""
+    dur = float(m.get("duration") or 0)
+    if dur <= 0:
+        return []
+    min_s = float(load_settings().get("media.scene_min_s", 1.5) or 1.5)
+    marks = sorted({round(float(c), 2) for c in m.get("cuts") or [] if 0 < float(c) < dur})
+    out: list[list[float]] = []
+    for a, b in zip([0.0] + marks, marks + [dur]):
+        if out and (b - a < min_s or out[-1][1] - out[-1][0] < min_s):
+            out[-1][1] = b
+        else:
+            out.append([a, b])
+    if len(out) > 1 and out[-1][1] - out[-1][0] < min_s:
+        out[-2][1] = out.pop()[1]
+    return [(round(a, 2), round(b, 2)) for a, b in out]
+
+
+def clip_units(m: dict) -> int:
+    """Different shots a clip can give: one per camera scene, two for a scene long enough to move far (a pan or a
+    drone shot of `media.long_scene_s`+). A single 8 s scene is ONE shot: showing it again later, even other
+    seconds of it, reads as the same video."""
+    long_s = float(load_settings().get("media.long_scene_s", 10) or 10)
+    return max(1, sum(1 + int((b - a) >= long_s) for a, b in clip_scenes(m)))
+
+
 def shot_units(items: list[dict]) -> int:
-    """How many different ~3 s shots the items can fill: a photo is one, a clip one per `media.unit_s` seconds;
+    """How many different shots the items can fill: a photo is one, a clip one per camera scene (clip_units);
     low-resolution items count less (media_quality.weight: half, a thumbnail a quarter), so the media agent keeps
     looking for sharper material."""
     from .media_quality import weight
-    unit = float(load_settings().get("media.unit_s", 3) or 3)
-    return int(sum((1 if x.get("kind") != "clip" else max(1, int(float(x.get("duration") or 0) // unit))) * weight(x)
-                   for x in items) + 1e-9)
+    return int(sum((1 if x.get("kind") != "clip" else clip_units(x)) * weight(x) for x in items) + 1e-9)
 
 
 def _file_key(p: Path) -> str | None:
@@ -309,10 +345,10 @@ def _manifest_items(f: Path, rel: str) -> list[dict]:
 def _annotate(story: Story, items: list[dict]) -> None:
     """Faces, subject, crop track/layouts and the screenshot/chart flag for each item (newsreels.reframe; cached
     by file size + mtime + analysis version)."""
-    from .media_analysis import analyze_clip, analyze_image, measure_luma
+    from .media_analysis import TEXT_MASKS_V, analyze_clip, analyze_image, measure_luma, text_masks
     from .reframe import VERSION
     keys = ("faces", "focus", "graphic", "aspect", "px", "box", "bg", "subject", "layout", "panels", "product",
-            "track", "layouts", "subj", "fs", "focus0", "luma", "kbps", "fps")
+            "track", "layouts", "subj", "fs", "focus0", "luma", "kbps", "fps", "masks", "masks_v", "cuts")
     cache_p = story.p("media", "analysis.json")
     cache = read_json(cache_p, {}) or {}
     for it in items:
@@ -339,6 +375,12 @@ def _annotate(story: Story, items: list[dict]) -> None:
             except Exception:  # noqa: BLE001
                 pass
             cache[key]["probe_v"] = 1
+        if it["kind"] == "clip" and cache[key].get("text_v") != TEXT_MASKS_V:  # burned-in text the reel blurs
+            try:
+                cache[key]["masks"] = text_masks(p)
+            except Exception:  # noqa: BLE001 - an enhancement, never a blocker
+                cache[key]["masks"] = []
+            cache[key]["text_v"] = cache[key]["masks_v"] = TEXT_MASKS_V
         it.update({k: cache[key][k] for k in keys if cache[key].get(k) is not None})
         it["blocked"] = _blocked(it)
     write_json(cache_p, cache)
@@ -371,15 +413,26 @@ def assess(story: Story) -> tuple[list[str], list[str]]:
     usable = [x for x in items if not x.get("blocked")]
     fresh = [x for x in usable if not x.get("run_reuse")]
     markets = beat_of(story) in (s.get("media.generic_beats") or ["markets"])
-    target, units = int(s.get("media.target_units", 18)), shot_units(fresh)
+    target = int(s.get("media.target_units", 15))
+    # generic b-roll / illustrative stock is the easiest to find; it may fill only part of the target, so the
+    # reel still gets material of the story itself (people, places, the event, video)
+    generic = [x for x in fresh if x.get("generic") or (x.get("check") or {}).get("relevance") == "generic"]
+    cap = int(target * float(s.get("media.max_generic_share_markets" if markets else "media.max_generic_share",
+                                    0.67 if markets else 0.5)))
+    g_units = shot_units(generic)
+    units = shot_units([x for x in fresh if x not in generic]) + min(g_units, cap)
     short = units < target
     if short:
-        problems.append(f"The kept media gives {units} different shots (each photo 1, each clip 1 per "
-                        f"{float(s.get('media.unit_s', 3)):.0f} s); the reel needs about {target} so that no picture "
-                        "is shown twice.")
-        asks.append("Add more DIFFERENT material: more moments from your best videos (several `nr clip` cuts of "
-                    "different seconds), other videos of the event, photos of each person and place involved, and "
-                    "the before/after or reaction. Time is not a constraint.")
+        problems.append(f"The kept media gives {units} different shots (each photo 1, each clip 1 per camera "
+                        f"scene{f'; generic b-roll counts at most {cap}' if g_units > cap else ''}); the reel needs "
+                        f"about {target} so that no picture is shown twice.")
+        if g_units > cap:
+            asks.append("Enough generic/illustrative b-roll already: add material of THIS story - its people, "
+                        "places, documents, the event and video of it - rather than more stock pictures.")
+        asks.append("Add more DIFFERENT material: other scenes of your best videos (`nr clip` cuts of different "
+                    "camera shots - check `nr storyboard`), other videos of the event, photos of each person and "
+                    "place involved (`nr commons` for portraits and places), and the before/after or reaction. "
+                    "Another stretch of the same continuous shot does not count. Time is not a constraint.")
     rejected = [f"{x['id']} ({x['blocked_why']}{': ' + x['check']['note'] if (x.get('check') or {}).get('note') else ''})"
                 for x in items if x.get("blocked_why")]
     if rejected and short:
@@ -498,7 +551,7 @@ def brief(story: Story) -> str:
     return MEDIA_PROMPT.format(
         beat=beat, channels=_channels_text(beat), blocked=_blocked_text(),
         beat_note=MARKETS_NOTE if beat in (s.get("media.generic_beats") or ["markets"]) else "",
-        target_units=int(s.get("media.target_units", 18)), unit_s=float(s.get("media.unit_s", 3)),
+        target_units=int(s.get("media.target_units", 15)),
         min_clips=int(s.get("media.min_clips_generic", 1) if beat in (s.get("media.generic_beats") or ["markets"])
                       else s.get("media.min_clips", 3)),
         run_used=_run_used_text(story), event_date=ev.isoformat() if ev else "unknown",

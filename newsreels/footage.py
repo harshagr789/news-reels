@@ -29,12 +29,18 @@ from .util import domain, file_lock, now_iso, read_json, slug, write_json
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 "
       "Safari/537.36 Edg/131.0.0.0")
+# Wikimedia asks scripts to say who they are (https://meta.wikimedia.org/wiki/User-Agent_policy); a browser UA from a
+# script gets HTTP 429 "Too many requests"
+WIKI_UA = "newsreels/1.0 (news reel media; https://github.com/harshagr789/news-reels) python-requests"
+COMMONS_API = "https://commons.wikimedia.org/w/api.php"
+_wiki_last = 0.0
 YT = "https://www.youtube.com"
 SORT_BY_DATE = "CAI%253D"
 CHANNELS_ONLY = "EgIQAg%253D%253D"
-ORIGINS = ("official", "wire", "news", "social", "creator", "fan", "web")
+ORIGINS = ("official", "wire", "news", "social", "creator", "fan", "web", "commons")
 RIGHTS = {"official": "official", "wire": "publisher", "news": "publisher", "social": "third_party",
-          "creator": "third_party", "fan": "third_party", "web": "third_party"}
+          "creator": "third_party", "fan": "third_party", "web": "third_party",
+          "commons": "cc"}   # Wikimedia Commons: free licences, credited with author and licence
 BOT_CHECK = re.compile(r"confirm you.{0,3}re not a bot|Sign in to confirm|HTTP Error 429|Too Many Requests", re.I)
 FORMAT_ERR = re.compile(r"Requested format is not available|No video formats found|Only images are available", re.I)
 
@@ -182,13 +188,35 @@ def media_key(url: str) -> str:
 
 
 # ------------------------------------------------------------------ YouTube search (web page, no player calls)
+def is_wikimedia(url: str) -> bool:
+    host = urlsplit(url).netloc.lower()
+    return host.endswith("wikimedia.org") or host.endswith("wikipedia.org")
+
+
 def _get(url: str, *, referer: str = "", timeout: float = 30, raw: bool = False):
+    """GET a page or file. Wikimedia gets our named User-Agent, at most one request per
+    `footage.wikimedia_interval_s` and up to three polite retries after HTTP 429."""
     import requests
-    r = requests.get(url, headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9",
-                                   **({"Referer": referer} if referer else {})},
-                     cookies={"CONSENT": "YES+1", "SOCS": "CAI"} if is_youtube(url) else None, timeout=timeout)
-    r.raise_for_status()
-    return r if raw else r.text
+    global _wiki_last
+    wiki = is_wikimedia(url)
+    headers = {"User-Agent": WIKI_UA if wiki else UA, "Accept-Language": "en-US,en;q=0.9",
+               **({"Referer": referer} if referer and not wiki else {})}
+    waits = [float(x) for x in cfg("wikimedia_backoff_s", [5, 15, 40])] if wiki else []
+    for attempt in range(len(waits) + 1):
+        if wiki:
+            gap = float(cfg("wikimedia_interval_s", 1.0)) - (time.time() - _wiki_last)
+            if gap > 0:
+                time.sleep(gap)
+        r = requests.get(url, headers=headers, cookies={"CONSENT": "YES+1", "SOCS": "CAI"} if is_youtube(url) else None,
+                         timeout=timeout)
+        if wiki:
+            _wiki_last = time.time()
+        if r.status_code == 429 and attempt < len(waits):
+            after = r.headers.get("Retry-After", "")
+            time.sleep(float(after) if after.isdigit() else waits[attempt])
+            continue
+        r.raise_for_status()
+        return r if raw else r.text
 
 
 def _initial_data(html: str) -> dict:
@@ -567,8 +595,9 @@ def _font(size: int):
 
 
 def make_sheet(tiles: list[tuple[float, object]], path: Path, title: str = "", cols: int = 5,
-               tile_w: int = 320) -> Path:
-    """[(seconds, PIL image)] -> one numbered contact sheet the agent can look at."""
+               tile_w: int = 320, labels: list[str] | None = None) -> Path:
+    """[(seconds, PIL image)] -> one numbered contact sheet the agent can look at (`labels`: tile names instead of
+    times)."""
     from PIL import Image, ImageDraw
     if not tiles:
         raise RuntimeError("no frames to show")
@@ -589,7 +618,7 @@ def make_sheet(tiles: list[tuple[float, object]], path: Path, title: str = "", c
         sheet.paste(im, (x, y + 24 + (th - im.height) // 2))
         m, s = divmod(int(t), 60)
         d.rectangle([x + 2, y + 2, x + 70, y + 22], fill=(255, 210, 0))
-        d.text((x + 6, y + 3), f"{m}:{s:02d}", fill=(0, 0, 0), font=f)
+        d.text((x + 6, y + 3), labels[i] if labels else f"{m}:{s:02d}", fill=(0, 0, 0), font=f)
     path.parent.mkdir(parents=True, exist_ok=True)
     sheet.save(path, "JPEG", quality=85)
     return path
@@ -1002,6 +1031,8 @@ def add_photo(story: Story, image_url: str, shot: str, why: str, *, page: str = 
     if cls.get("blocked"):
         raise RuntimeError(f"blocked source ({credit or domain(page or clean)}): {cls['blocked']}")
     fetch = get or (lambda u: _get(u, referer=page, raw=True).content)
+    if origin is None and (is_wikimedia(clean) or is_wikimedia(page)):
+        origin = "commons"   # free licence; the credit names the author and the licence (nr commons gives it)
     content = fetch(clean)
     im = media_quality._open(content)
     small = list(im.size)
@@ -1037,6 +1068,63 @@ def add_photo(story: Story, image_url: str, shot: str, why: str, *, page: str = 
         return item
     finally:
         tmp.unlink(missing_ok=True)
+
+
+# ------------------------------------------------------------------ Wikimedia Commons
+def _plain(text: str) -> str:
+    import html
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", str(text or "")))).strip()
+
+
+def commons_search(story: Story | None, query: str, n: int = 12, min_px: int | None = None, get=None) -> dict:
+    """Free-licence photos on Wikimedia Commons for a person, place or thing, full size, with the author and
+    licence to credit, plus one contact sheet to look at. Small files and non-photos (SVG, PDF) are left out."""
+    min_px = int(min_px or cfg("commons_min_px", 1000))
+    params = {"action": "query", "format": "json", "generator": "search", "gsrnamespace": 6,
+              "gsrsearch": f"{query} filetype:bitmap", "gsrlimit": max(n * 2, 20), "prop": "imageinfo",
+              "iiprop": "url|size|mime|extmetadata", "iiurlwidth": 480}
+    fetch = get or (lambda u: _get(u, raw=True).json())
+    data = fetch(f"{COMMONS_API}?{urlencode(params)}") or {}
+    pages = sorted((data.get("query") or {}).get("pages", {}).values(), key=lambda p: p.get("index", 0))
+    out = []
+    for p in pages:
+        ii = (p.get("imageinfo") or [{}])[0]
+        if ii.get("mime") not in ("image/jpeg", "image/png", "image/webp"):
+            continue
+        w, h = int(ii.get("width") or 0), int(ii.get("height") or 0)
+        if min(w, h) < min_px:
+            continue
+        meta = ii.get("extmetadata") or {}
+        lic = _plain((meta.get("LicenseShortName") or {}).get("value")) or "see file page"
+        if re.search(r"\b(NC|ND|non-?commercial|fair use)\b", lic, re.I):
+            continue
+        author = _plain((meta.get("Artist") or {}).get("value"))[:80] or "unknown author"
+        out.append({"n": len(out) + 1, "title": p.get("title", "").removeprefix("File:"),
+                    "url": str(ii.get("url") or "").split("?")[0],
+                    "page": ii.get("descriptionurl"), "width": w, "height": h, "license": lic,
+                    "credit": f"{author} / Wikimedia Commons ({lic})",
+                    "date": _plain((meta.get("DateTimeOriginal") or {}).get("value"))[:20],
+                    "description": _plain((meta.get("ImageDescription") or {}).get("value"))[:200],
+                    "thumb": str(ii.get("thumburl") or "").split("?")[0]})
+        if len(out) >= n:
+            break
+    res = {"query": query, "results": out,
+           "next": "look at the sheet, then: nr add-photo <url> --page <page> --credit \"<credit>\" --shot \"...\" "
+                   "--why \"...\" (people: only a photo that is clearly that person; check the date)"}
+    if story is not None and out:
+        from PIL import Image
+        tiles, names = [], []
+        for r in out:
+            try:
+                tiles.append((0.0, Image.open(io.BytesIO(_get(r["thumb"], raw=True).content))))
+                names.append(f"#{r['n']}")
+            except Exception:  # noqa: BLE001 - a missing thumbnail only leaves a gap on the sheet
+                continue
+        if tiles:
+            sheet = extra_dir(story) / "_sheets" / f"commons_{slug(query, 30)}.jpg"
+            res["sheet_to_look_at"] = str(make_sheet(tiles, sheet, title=f"Wikimedia Commons: {query}", cols=4,
+                                                     tile_w=300, labels=names))
+    return res
 
 
 # ------------------------------------------------------------------ for media_index

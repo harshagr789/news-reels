@@ -60,7 +60,7 @@ def _views(sh: dict, m: dict, t: float | None = None) -> list[list[list[float]]]
     time for clips), each holding one rect (two for stack). [] for contain/cards."""
     from .reframe import STACK_H, track_at, view_rect
     fit = sh.get("fit")
-    if fit == "contain" or sh.get("kind") == "card":
+    if fit == "contain" or sh.get("kind") in ("card", "map"):
         return [[[0.0, 0.0, 1.0, 1.0]]]
     zs = sh.get("zoom") or [1.0, 1.0]
     if sh.get("px"):
@@ -128,7 +128,7 @@ def _repeats(shots: list[dict], idx: dict[str, dict], dur: float) -> dict:
     seq, segs = [], {}
     for j, sh in enumerate(shots):
         mid = sh.get("media")
-        if not mid or mid == "card" or sh.get("kind") == "card":
+        if not mid or mid in ("card", "map") or sh.get("kind") in ("card", "map"):
             continue
         end = sh["end"] if j + 1 < len(shots) else dur
         if sh.get("kind") == "video":
@@ -171,6 +171,8 @@ def score(timeline: dict, media: list[dict]) -> dict:
         end = sh["end"] if j + 1 < len(shots) else timeline.get("duration", sh["end"])
         d = max(0.0, end - sh["start"])
         mid = sh.get("media") or "card"
+        if sh.get("kind") == "map":
+            continue
         if sh.get("kind") == "card" or mid == "card":
             cards += d
             continue

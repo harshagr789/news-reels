@@ -40,14 +40,21 @@ research:
   max_attempts: 2     # researcher runs per story before falling back to a reserve story
 
 media:
-  target_units: 18    # shot units to collect so no picture repeats: photo = 1, clip = 1 per unit_s seconds (a reel is 12-14 shots)
-  unit_s: 3           # seconds of clip footage that make one shot
+  target_units: 15    # shot units to collect so no picture repeats: photo = 1, clip = 1 per camera scene (a reel is 12-14
+                      # shots). Was 18 when a clip counted 1 per 3 s: an 8 s single-scene clip then counted ~3 and came back
+                      # later in the reel as "the same video" (83% of repeats, 2026-11-28)
+  scene_min_s: 1.5    # camera scenes shorter than this (a flash, a wipe, a cut burst) join the scene before them
+  long_scene_s: 10    # a continuous scene this long (a pan, a drone shot) counts as two shots
+  max_generic_share: 0.5          # generic b-roll / illustrative stock fills at most this share of target_units
+  max_generic_share_markets: 0.67 # ... in markets/economy stories (no event footage exists there)
   min_clips: 3        # usable video clips when footage of the event exists
   min_clips_generic: 1   # markets/economy stories (generic b-roll)
   generic_beats: [markets]   # beats with no event footage: b-roll is labelled generic, no "exact" shot needed
   max_followups: 4    # supervisor rounds until the target is met; a round that adds nothing ends it (never loops)
   max_static_share: 0.5   # once labelled: buildings + logos may be at most this share of usable items
   check: true         # a checker agent labels every item (relevance, category, problems); wrong ones are blocked
+  stale_blocks: false # archive footage the checker calls 'stale' stays usable as file footage (context lines, or
+                      # under the event with an automatic "File" tag; never the opening). true = blocked as before
   blocked_domains:    # free previews from these stock sites carry watermarks: never used in a reel
     [vecteezy.com, istockphoto.com, gettyimages.com, gettyimages.in, shutterstock.com, alamy.com,
      dreamstime.com, 123rf.com, depositphotos.com, stock.adobe.com, freepik.com, bigstockphoto.com]
@@ -83,6 +90,9 @@ footage:              # the media agent's `nr` footage tools (newsreels/footage.
   cookies: edge       # null | path to a Netscape cookie file | edge (visitor cookies from a dedicated headless
                       # Edge profile in ~/.newsreels, only after a bot check; never the user's browser profile)
   stale_days_before: 1   # uploads older than event date minus this are flagged STALE (file footage/other event)
+  wikimedia_interval_s: 1.0   # at most one request per this to Wikimedia (named User-Agent; 429 = too fast)
+  wikimedia_backoff_s: [5, 15, 40]  # waits before retrying after HTTP 429 (Retry-After wins)
+  commons_min_px: 1000  # `nr commons` lists only photos whose short side is at least this
   strip_image_params:    # CDN parameters that burn a label/credit into photos
     91mobiles.com: [tr]
 
@@ -221,7 +231,16 @@ script:
 
 video:                # the picture is planned after the voice (reel-director agent -> video.json)
   director: true      # false = use the script's own on-screen text and media, split evenly
-  cards: false        # animated text cards (lists, timelines, prices); turn on per story with `nr cards <story>`
+  cards: true         # animated text cards (lists, timelines, prices), at most max_cards per reel: the director uses
+                      # them (or a map / stat) when the media is short; off per story with `nr cards <story> --off`
+  max_cards: 2
+  maps: true          # the director may show a locator map (places geocoded with OpenStreetMap; MapShot.tsx)
+  map:
+    max_share: 0.35   # the map is on screen for at most this share of the reel
+    max_places: 5
+    min_span_deg: 1.2 # a single place is framed with at least this much around it (region context)
+  labels: true        # lower thirds (remotion Elements) naming who/where an item shows; needs clean subtitles
+  file_tags: true     # archive footage under an event line gets an automatic "File footage" / "File photo" tag
   max_attempts: 3     # director -> fix rounds before falling back to the script's plan
 
 voice:
@@ -303,6 +322,9 @@ render:
   height: 1920
   tail_s: 1.6         # closing card after the narration ends (follow card on a dimmed frame)
   concurrency: 4      # Remotion render threads
+  gl: angle           # Chrome GL backend for renders: WebGL for maps and @remotion/effects ("" = Remotion's default)
+  blur_source_text: true  # blur the source's own burned-in subtitles / graphics / name straps in clips
+  lift_below: 90      # items whose bright parts (90th percentile luma) are under this get an exposure lift
   min_duration_s: 15
   max_duration_s: 39
   max_shot_s: 3.2     # longer stretches are split into extra shots (other media, punch-ins, clip offsets)

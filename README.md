@@ -141,7 +141,17 @@ PIB, re-uploaders, AI-avatar channels, business-TV studio packages, Hindi packag
   landscape source 1920 px tall, so every item gets a tier: `poor` under 480 px on the short side, `low` under
   720 px or when filling the frame would enlarge it more than `render.max_upscale` (a 1200x675 social card,
   720p video), or a clip with a starved bitrate. Low items count half a shot unit (poor a quarter) towards
-  `media.target_units`, so the supervisor asks the media agent for sharper material; `nr video-info` /
+  `media.target_units`, so the supervisor asks the media agent for sharper material. **Different shots** are
+  counted per camera scene (`media.clip_scenes` from the clip's cuts): a photo is one, a clip one per scene
+  (two for a continuous scene of `media.long_scene_s` 10 s+), so a single 8 s shot is one shot however long -
+  the target is `media.target_units` (15). The timeline lets a clip come back later only with a scene not shown
+  yet; the director check warns when a one-scene clip is planned twice, and when the media is short it asks for
+  a map, stat or text card (`video.cards: true`, at most `video.max_cards` 2) instead. Archive footage the
+  checker calls `stale` stays usable as file footage (`media.stale_blocks: false`): never the hook, tagged
+  "File footage" under event lines (`video.file_tags`). `nr commons "<person/place>"` searches Wikimedia
+  Commons (free licences, full size, author + licence as the credit, a contact sheet to look at); every
+  Wikimedia request uses a named User-Agent, `footage.wikimedia_interval_s` apart, and retries after HTTP 429.
+  The media prompt overrides news-media-agent's hand-made-post budget (12 image searches, 8 video commands); `nr video-info` /
   `nr yt-search` flag LOW-RES videos; `nr clip` first refuses formats under 720p (or under the best the
   video has), so a YouTube client that only offers a 360p fallback makes yt-dlp try the next one, and keeps a
   low-res copy only as a last resort (`low_res` on the item). After the media agent, small photos are swapped
@@ -175,7 +185,8 @@ and the **news-pipeline feeds**. Choose engines in `search.engines`.
 - **Pace:** every segment is split into shots of at most `render.max_shot_s` (3.2 s), cut at caption
   boundaries. A segment's media list (1-3 items from the scriptwriter) is spread over its shots; repeated
   shots of one item get different framing: a slow push-in, a punch-in on the subject, a pan, or a later
-  part of the clip. Hard cuts land with a small punch; segment changes cross-fade.
+  part of the clip. Hard cuts land with a small punch; segment changes cross-fade (or slide/wipe when the
+  director asks).
 - **Framing** (`newsreels/reframe.py`, analysed once per item into `media/analysis.json`): faces come from
   OpenCV's YuNet detector. A photo is framed on its main face, or on every face of similar size when they fit
   one 9:16 crop together (never on the gap between two people); the camera move (push, punch-in, pan) is
@@ -194,7 +205,31 @@ and the **news-pipeline feeds**. Choose engines in `search.engines`.
   stay over a face (clean captions; classic: faces under the caption zone).
 - **Hook:** the hook headline is on screen from the very first frame. "JUST IN" appears only when the
   newest source is under `render.fresh_hours` (6) old.
-- **Data cards:** a segment can carry a `stat` (value, label, up/down): an animated count-up card.
+- **Data cards:** a segment can carry a `stat` (value, label, up/down): a card that pops in showing its final
+  value (no count-up: a frame caught mid-count shows a number that is not in the story).
+- **Maps** (`video.maps`, `newsreels/maps.py`, `remotion/src/MapShot.tsx`): the director can give a segment a
+  `map` (places with an OpenStreetMap query each, a `line`/`arc` route, a short tag) and cut to it with a
+  `{"media": "map"}` shot. The program geocodes the places (Nominatim, cached in `media/maps/geocode.json` and
+  `runs/_cache/geocode.json`; `nr geocode "<query>"`), frames them between the headline and the subtitles,
+  pops each in on its spoken word and draws the route; back-to-back map segments become one map whose camera
+  moves. MapLibre with OpenFreeMap's dark style (no key), credited on screen, "Route approximate" when a route
+  is drawn. Country borders are never drawn; state borders are hidden when the frame reaches J&K, Ladakh,
+  Aksai Chin or Arunachal. Checks: a place must be spoken in the segment, never the opening shot, at most
+  `video.map.max_share` (35%) of the reel, tag numbers match facts. If the tiles cannot load the map renders
+  its markers and routes on a plain background rather than failing.
+- **Lower thirds** (`video.labels`, Remotion Elements `name-lower-third` / `location-lower-third` in
+  `remotion/src/*.element.tsx`): a shot can carry `"label": {"name", "role"}` or `{"place", "detail"}`; a
+  person's name must appear in that item's description (once per reel), "File" is added for footage older
+  than the event, and subtitles keep clear of the label band (y 1190-1335). Only with clean subtitles.
+- **Headline highlight / transitions:** `"highlight"` underlines up to 3 words of a segment's headline
+  (`@remotion/rough-notation`, 3 per reel); `"transition": "slide" | "wipe" | "cut"` replaces the default
+  fade into a segment (`@remotion/transitions` TransitionSeries; 2 slides/wipes per reel).
+- **Source text and dark items** (`@remotion/effects`): text burned into a clip that would compete with ours
+  is blurred with `regionBlur` - the source's subtitles, still graphics over moving footage ("1,125 TRACK KM"),
+  and name straps kept all clip long (`media_analysis.text_masks`, cached per clip; corner logos stay;
+  `render.blur_source_text`). Charts and screenshots keep their text. Items whose bright parts (90th
+  percentile luma) are under `render.lift_below` get an exposure/shadows lift (`colorCorrection`). Shots with
+  effects use `@remotion/media`'s `<Video>`; renders run with `--gl=angle` (`render.gl`) for WebGL.
 - **Theme styling:** `brand.themes` sets the accent colour and top-bar label per theme
   (MARKETS, TECH, AI, SPORTS, POLITICS).
 - **Text style:** `render.style: plain` (default) uses calm sentence-case headlines with a thin accent line,
@@ -226,7 +261,9 @@ and the **news-pipeline feeds**. Choose engines in `search.engines`.
   music sits about -27 LUFS in pauses and ~18 dB under the voice while it speaks. See `audio.*` in settings.
 
 Engines:
-- **Remotion** (`remotion/src/NewsReel.tsx`, `Cover.tsx`). Preview with `cd remotion; npx remotion studio`.
+- **Remotion** (`remotion/src/NewsReel.tsx`, `Cover.tsx`), pinned to one exact 4.0.x version for every
+  `remotion`/`@remotion/*` package. Coding work on the template follows the Remotion agent skills in
+  `.github/skills/remotion-*`. Preview with `cd remotion; npx remotion studio`.
   Remotion is free for individuals and companies with up to 3 employees; larger companies need a
   [company license](https://www.remotion.dev/license).
 - **ffmpeg** fallback (`render.py`): the same timeline with zoompan motion, ASS text, music ducked on the

@@ -161,8 +161,10 @@ def _remotion(story: Story, args: list[str], log_name: str, out: Path) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     log = story.p("logs", log_name)
     log.parent.mkdir(parents=True, exist_ok=True)
+    # WebGL (maps, @remotion/effects blur and colour lifts) needs a GL backend in headless Chrome
+    gl = str(load_settings().get("render.gl", "angle") or "")
     cmd = ["node", str(cli), *args, f"--props={story.p('timeline.json')}", f"--public-dir={story.dir}",
-           "--log=warn", "--overwrite"]
+           *([f"--gl={gl}"] if gl else []), "--log=warn", "--overwrite"]
     with open(log, "w", encoding="utf-8") as fh:
         p = subprocess.run(cmd, cwd=REMOTION, stdout=fh, stderr=subprocess.STDOUT, timeout=1800)
     if p.returncode != 0 or not out.exists():

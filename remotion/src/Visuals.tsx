@@ -95,15 +95,6 @@ const TimelineSteps: React.FC<{v: Visual; brand: Brand; rel: (it: VisualItem) =>
   );
 };
 
-function countUp(value: string, k: number): string {
-  const m = value.match(/^(.*?)(\d[\d,]*(?:\.\d+)?)(.*)$/);
-  if (!m) return value;
-  const n = parseFloat(m[2].replace(/,/g, '')) * (1 - Math.pow(1 - k, 3));
-  const dec = (m[2].split('.')[1] || '').length;
-  const body = m[2].includes(',') ? Math.round(n).toLocaleString('en-IN') : n.toFixed(dec);
-  return `${m[1]}${body}${m[3]}`;
-}
-
 const PriceTags: React.FC<{v: Visual; brand: Brand; rel: (it: VisualItem) => number}> = ({v, brand, rel}) => {
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
@@ -112,7 +103,6 @@ const PriceTags: React.FC<{v: Visual; brand: Brand; rel: (it: VisualItem) => num
       {v.items.map((it, i) => {
         const d = rel(it);
         const k = spring({frame: frame - d, fps, config: {damping: 15, stiffness: 170}});
-        const c = interpolate(frame - d, [0, Math.round(0.55 * fps)], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'});
         return (
           <div key={i} style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 20,
             background: 'rgba(255,255,255,0.07)', borderRadius: 24, padding: '22px 28px',
@@ -122,7 +112,7 @@ const PriceTags: React.FC<{v: Visual; brand: Brand; rel: (it: VisualItem) => num
               {it.sub ? <div style={{fontFamily: BODY, fontWeight: 600, fontSize: 26, color: 'rgba(255,255,255,0.7)', marginTop: 4}}>{it.sub}</div> : null}
             </div>
             <div style={{fontFamily: BODY, fontWeight: 800, fontSize: 64, color: brand.accent, whiteSpace: 'nowrap'}}>
-              {countUp(it.value || '', c)}
+              {it.value || ''}
             </div>
           </div>
         );

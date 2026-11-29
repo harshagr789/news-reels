@@ -249,7 +249,10 @@ def run_qc(story: Story, reel: Path) -> dict:
         issues.append(f"loudness {lufs} LUFS")
     shots = tl.get("shots") or []
     tail = tl["duration"] - tl.get("narrationEnd", tl["duration"])
-    lens = [round((sh["end"] - sh["start"]) - (tail if i == len(shots) - 1 else 0), 2) for i, sh in enumerate(shots)]
+    # a map is one continuous animated shot (the camera moves, places pop in); its length is capped by the video
+    # check (video.map.max_share), not by the cut rhythm
+    lens = [round((sh["end"] - sh["start"]) - (tail if i == len(shots) - 1 else 0), 2) for i, sh in enumerate(shots)
+            if sh.get("kind") != "map"]
     max_shot = float(s.get("render.qc_max_shot_s", 4.0))
     if lens and max(lens) > max_shot:
         issues.append(f"a shot lasts {max(lens):.1f}s (limit {max_shot:.0f}s)")

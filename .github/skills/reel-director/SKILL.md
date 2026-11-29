@@ -94,10 +94,15 @@ Each of these is an error only when the media list has a better item; the messag
   a text card, a logo, a building, a chart/screen, a dark frame or `generic` b-roll.
 - **Variety:** at least 5 different items in the reel when 6 or more are usable (with fewer, all but
   one); no item on screen for more than 30% of the reel; buildings and logos together at most 30%.
-- **No repeats:** every shot shows something new. Give each photo ONE shot in the whole reel; a clip may
-  return later because the timeline continues it into seconds not yet shown, but not for longer in total than
-  the clip runs. Spend unused items before reusing anything (`in_other_reel` items last). Reuse only when
-  nothing unused fits - the check warns, it never fails, so don't loop on it.
+- **No repeats:** every shot shows something new. Give each photo ONE shot in the whole reel. A clip may
+  come back in a later segment only for a camera scene not shown yet (`scenes` in `nr media`; more seconds of
+  the same continuous shot read as the same video), so a one-scene clip belongs in ONE place. Spend unused
+  items before reusing anything (`in_other_reel` items last). When the media is short (`shot_units` in
+  `nr media` below `shots_needed` in `nr narration`), cover one stretch with a map, a `stat` or a text card
+  rather than showing an item twice. Reuse only when nothing unused fits - the check warns, it never fails.
+- **File footage:** `file_footage` items (archive) are for context lines, never the hook; under a line
+  about the event the renderer tags old footage "File footage" itself. `text_blurred` items are usable:
+  their burned-in subtitles/graphics are blurred in the reel.
 - **Sharpness:** items marked `low_res` look soft full-screen on a phone. Prefer sharper items for the
   opening and for long moments; use a `low_res` item only where nothing sharper fits (QC warns, never fails).
 - **Motion:** when the list has a clip rated `exact` or `related`, the reel shows at least one clip.
@@ -123,8 +128,9 @@ Each of these is an error only when the media list has a better item; the messag
 
 ## Text cards (only when TEXT CARDS are ON)
 
-When cards are OFF, don't write `cards` at all. When they are ON, add 2-4 cards across the reel. Each
-card shows the details the voice skips: prices, specs, lists, a timeline.
+When cards are OFF, don't write `cards` at all. When they are ON, add 0-2 cards across the reel: use one
+when it carries details the voice skips (prices, specs, a list, a timeline), and especially when the media is
+short, so a stretch is covered without repeating an item. Never more than 2: they cover the picture.
 
 ```json
 "cards": [{"type": "price", "title": "Launched March 2026, India price", "anchor": "Last March",
@@ -136,7 +142,7 @@ card shows the details the voice skips: prices, specs, lists, a timeline.
 - **Types:**
   - `list`: names or features, revealed one by one.
   - `timeline`: dated steps; `value` is the date, and `muted: true` marks something not yet happened.
-  - `price`: label plus value, with a count-up.
+  - `price`: label plus value.
   - `explain`: `title` is the term, `text` is its plain meaning, and there are no items.
 - **anchor:** the spoken word the card appears on. Items can have their own anchors to pop in as they
   are named.
@@ -148,6 +154,57 @@ card shows the details the voice skips: prices, specs, lists, a timeline.
   the segment's `facts`. Say "From ₹..." for starting prices.
 - **Pace:** at most one card per segment, and never a card that just repeats the sentence being
   spoken.
+
+## Maps, labels, highlights and transitions
+
+These are optional extras: use them when they make the story clearer, not on every reel.
+
+### Map (when the prompt says MAPS are ON)
+
+When the voice says *where* something happens and the place matters (a route, a border, a city most
+viewers can't place, two places and the distance between them), show a locator map. Give the segment a
+`map` and cut to it with a shot `{"media": "map", "anchor": "<the word it comes on>"}`:
+
+```json
+{"onscreen": "50-km test section", "facts": ["F2"],
+ "shots": [{"media": "m02"}, {"media": "map", "anchor": "Surat"}],
+ "map": {"places": [{"name": "Surat", "query": "Surat, Gujarat, India", "anchor": "Surat"},
+                    {"name": "Bilimora", "query": "Bilimora, Gujarat, India", "anchor": "Bilimora"}],
+         "route": "line", "tag": "Test section · 50 km"}}
+```
+
+- **places:** 1-5, in route order. `name` is the label (1-3 words). `query` is how OpenStreetMap finds it:
+  write "place, state/region, country". Never type coordinates. `anchor` is the spoken word it pops in on.
+  At least one place must be spoken in that segment. Check a query with `nr geocode "<query>"`; `nr
+  check-video` lists where each place landed, so read those lines and fix a wrong match.
+- **route:** `line` (straight, nearby places), `arc` (far apart, curves like a flight), or `none`.
+- **tag** (optional): up to 6 words; any number in it must match a cited fact.
+- Use the map on one segment, or on consecutive segments: the map then stays on screen and the camera
+  moves from the first segment's places to the next (Surat-Bilimora, then the whole Mumbai-Ahmedabad
+  line). The map never opens the reel and stays under 35% of it.
+
+### Lower-third labels (when the prompt says LABELS are ON)
+
+Name who or where an item shows, on its shot:
+
+```json
+{"media": "x01", "label": {"name": "Ashwini Vaishnaw", "role": "Railway Minister"}}
+{"media": "m01", "anchor": "Navsari", "label": {"place": "Navsari, Gujarat", "detail": "Elevated track"}}
+```
+
+- Label a person only when the item's description (`shot` in `nr media`) names them, and only once per
+  reel. Use the role the sources give. Up to 4 labels in a reel. The labelled item must stay on screen at
+  least 2.2 s (it animates in and out), so put the label on a shot that starts early in its segment.
+- Label when a viewer could otherwise guess wrong: a minister, a player, an official, an unfamiliar place.
+  Old footage gets "File" added automatically.
+
+### Headline highlight and transitions
+
+- `"highlight": "May 2027"` underlines the key words of that segment's `onscreen` (up to 3 words, copied
+  exactly from it). At most 3 per reel; use it for the number or date that is the point.
+- `"transition": "slide"` or `"wipe"` on a segment moves into it with a slide/wipe instead of the usual
+  fade (`"cut"` = a hard cut). At most 2 slides/wipes per reel; save them for a change of scene or topic.
+  The first segment has no transition.
 
 ## Finish
 

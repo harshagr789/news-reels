@@ -195,6 +195,24 @@ def test_clips_continue_into_unseen_seconds_and_reuse_is_allowed_when_nothing_is
     assert seg5[0][0] in ("p1", "c1")                                     # nothing new left: reuse, no error
 
 
+def test_a_clip_comes_back_only_with_a_camera_scene_not_shown_yet():
+    media = {"c1": {"kind": "clip", "duration": 9, "shot": "Rocket launch"},                 # one continuous scene
+             "c2": {"kind": "clip", "duration": 9, "shot": "Rocket crowd", "cuts": [4.5]},   # two scenes
+             "p1": {"kind": "image", "shot": "Rocket on the pad"}, "p2": {"kind": "image", "shot": "Rocket team"}}
+    cursor, uses, shown = {}, {}, {}
+    out = timeline._vary([("c1", 0.0, 3.0, 0, 1), ("p1", 3.0, 6.0, 0, 1)], media, "The rocket", [], uses,
+                         cursor=cursor, shown=shown)
+    back = timeline._vary([("c1", 6.0, 9.0, 0, 1)], media, "The rocket", [x[0] for x in out], uses, cursor=cursor,
+                          shown=shown)
+    assert back[0][0] != "c1"                    # its unseen seconds are the same scene: another item instead
+    media2 = {k: media[k] for k in ("c2", "p2")}
+    cursor, uses, shown = {}, {}, {}
+    out = timeline._vary([("c2", 9.0, 12.0, 0, 1), ("p2", 12.0, 15.0, 0, 1)], media2, "rocket", [], uses,
+                         cursor=cursor, shown=shown)
+    again = timeline._vary([("c2", 15.0, 18.0, 0, 1)], media2, "rocket", ["p2"], uses, cursor=cursor, shown=shown)
+    assert again[0][0] == "c2" and again[0][5] >= 4.5   # its second scene, not more of the first
+
+
 # ------------------------------------------------------------------ clean captions (newsreels/captions.py)
 def _cap(text, start=0.0, end=2.0, seg=0):
     ws = text.split()

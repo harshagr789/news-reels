@@ -37,7 +37,7 @@ def _story(tmp_path: Path, kept: list[dict], finished: bool = True, credits: lis
 
 
 def test_third_party_photos_count_and_no_clip_demand_when_enough(tmp_path, monkeypatch):
-    _limits(monkeypatch, **{"media.target_units": 8, "media.min_clips": 1})
+    _limits(monkeypatch, **{"media.target_units": 7, "media.min_clips": 1})   # 6 photos + one single-scene clip
     kept = [{"id": f"c{i}", "shot": "market", "why": "", "path": f"images/{i}.jpg", "rights": "third_party"}
             for i in range(6)]
     st = _story(tmp_path, kept)
@@ -99,7 +99,10 @@ def test_media_target_counts_shot_units_and_items_other_reels_already_show(tmp_p
     f = st.dir / "media" / "2026-11-17_x"
     for i in range(3):
         (f / "images" / f"{i}.jpg").write_bytes(f"photo {i}".encode())
-    assert media.shot_units([{"kind": "image"}, {"kind": "clip", "duration": 12}, {"kind": "clip", "duration": 2}]) == 6
+    # a clip counts once per camera scene (a 12 s continuous shot = 2, being 10 s+), not once per 3 s
+    assert media.shot_units([{"kind": "image"}, {"kind": "clip", "duration": 12}, {"kind": "clip", "duration": 2}]) == 4
+    assert media.shot_units([{"kind": "clip", "duration": 8, "cuts": [3.0, 3.25, 6.0]}]) == 3   # 0-3, 3-6, 6-8
+    assert media.clip_scenes({"duration": 8, "cuts": [0.25, 7.5]}) == [(0.0, 8.0)]            # a flash at each end
     assert any("gives 3 different shots" in p for p in media.assess(st)[0])
     other = st.run_dir / "stories" / "02_y"                                   # another reel of the run shows photo 0
     (other / "media").mkdir(parents=True)
@@ -121,7 +124,7 @@ def test_low_resolution_items_count_less_and_the_supervisor_asks_for_sharper_one
     assert item_quality({"kind": "clip", "px": [1920, 1080], "kbps": 150, "fps": 30})["tier"] == "low"
     assert item_quality({"kind": "image"}) == {}
     assert media.shot_units([{"kind": "image", "px": [2000, 1333]}, {"kind": "image", "px": [1200, 675]},
-                             {"kind": "clip", "duration": 12, "px": [1280, 720]}, {"kind": "image"}]) == 4
+                             {"kind": "clip", "duration": 12, "px": [1280, 720]}, {"kind": "image"}]) == 3
     _limits(monkeypatch, **{"media.target_units": 4, "media.min_clips": 0})
     kept = [{"id": f"c{i}", "shot": "market", "why": "", "path": f"images/{i}.jpg", "rights": "third_party"}
             for i in range(4)]
@@ -138,3 +141,15 @@ def test_low_resolution_items_count_less_and_the_supervisor_asks_for_sharper_one
     idx = media.media_index(st)
     assert (idx[0]["width"], idx[0]["height"], idx[0]["upgraded_from"]) == (2400, 1350, "1200x675")
     assert media.assess(st) == ([], [])
+
+
+def test_generic_stock_fills_only_part_of_the_target(tmp_path, monkeypatch):
+    _limits(monkeypatch, **{"media.target_units": 8, "media.min_clips": 0, "media.max_generic_share": 0.5})
+    st = _story(tmp_path, [])
+    gen = [{"id": f"g{i}", "kind": "image", "shot": "illustrative hands", "path": f"g{i}.jpg",
+            "check": {"relevance": "generic", "category": "other"}} for i in range(10)]
+    own = [{"id": "p1", "kind": "image", "shot": "the minister", "path": "p1.jpg"}]
+    monkeypatch.setattr(media, "media_index", lambda story: gen + own)
+    problems, asks = media.assess(st)
+    assert any("gives 5 different shots" in p and "generic b-roll counts at most 4" in p for p in problems)
+    assert any("material of THIS story" in a for a in asks)

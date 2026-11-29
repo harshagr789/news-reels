@@ -385,21 +385,37 @@ def _words(t: str) -> set[str]:
     return {w.rstrip("s") for w in re.findall(r"[a-z0-9]+", str(t).lower()) if len(w) > 3}
 
 
+def _scene_left(m: dict, need: float, used: list[tuple[float, float]]) -> float | None:
+    """Start of a camera scene of clip `m` that is not on screen yet and is long enough for `need` seconds (or 1.5 s),
+    or None. Other seconds of a scene already shown read as the same video coming back."""
+    from .media import clip_scenes
+    for a, b in clip_scenes(m):
+        if b - a >= min(need, 1.5) and not any(x < b - 0.2 and a + 0.2 < y for x, y in used):
+            return a
+    return None
+
+
 def _alternate(media: dict, text: str, avoid: set[str], uses: dict[str, int], max_uses: int = 1,
-               cursor: dict[str, float] | None = None, need: float = 0.0, relevant_only: bool = True) -> str | None:
+               cursor: dict[str, float] | None = None, need: float = 0.0, relevant_only: bool = True,
+               shown: dict[str, list] | None = None) -> str | None:
     """A not-yet-shown usable item for this moment: the most relevant to what is being said (words shared with
     its description), sharper items before low-resolution ones, clips first, items another reel of the run already
     uses last. With `relevant_only` the item must share words with the line; otherwise any unused item of the story
-    will do. Clips count as unused while they have `need` seconds not yet on screen."""
+    will do. A clip counts as unused until it is on screen; after that only while it has a camera scene not shown
+    yet (`shown`: the seconds of each clip already on screen)."""
     from .media_quality import rank
     said = _words(text)
     cursor = cursor or {}
+    shown = shown or {}
     best, key = None, None
     for mid, m in media.items():
         if mid in avoid or m.get("blocked") or m.get("kind") not in ("image", "clip"):
             continue
         if m["kind"] == "clip":
-            if cursor.get(mid, 0.0) + need > float(m.get("duration") or 0) + 0.05:
+            if mid in shown:
+                if _scene_left(m, need, shown[mid]) is None:
+                    continue
+            elif cursor.get(mid, 0.0) + need > float(m.get("duration") or 0) + 0.05:
                 continue
         elif uses.get(mid, 0) >= max_uses:
             continue
@@ -413,26 +429,32 @@ def _alternate(media: dict, text: str, avoid: set[str], uses: dict[str, int], ma
 
 
 def _vary(plan: list[tuple], media: dict, text: str, prev: list[str], uses: dict[str, int],
-          max_uses: int = 1, max_still: float = 4.0, cursor: dict[str, float] | None = None) -> list[tuple]:
-    """Every shot shows something new when the story has it: a photo already on screen becomes an unused item,
-    a clip continues into seconds not yet shown (`cursor`: seconds of each clip used so far in the reel) and
-    gives way to an unused item once its footage is used up. Reuse stays allowed when nothing new is left (a
-    repeated photo back to back merges into one longer, continuous move). Returns (media, start, end, variant,
-    block, trim) with trim = where a clip starts. `prev` = media of the shots already placed."""
+          max_uses: int = 1, max_still: float = 4.0, cursor: dict[str, float] | None = None,
+          shown: dict[str, list] | None = None) -> list[tuple]:
+    """Every shot shows something new when the story has it: a photo already on screen becomes an unused item; a
+    clip runs on into seconds not yet shown while it stays on screen (`cursor`: where each clip stopped), but once
+    other items came in between it may come back only with a camera scene not shown yet (`shown`: the seconds of
+    each clip already on screen) - other seconds of the same scene read as the same video. Otherwise an unused item
+    takes its place. Reuse stays allowed when nothing new is left (a repeated photo back to back merges into one
+    longer, continuous move). Returns (media, start, end, variant, block, trim) with trim = where a clip starts.
+    `prev` = media of the shots already placed."""
     cursor = {} if cursor is None else cursor
+    shown = {} if shown is None else shown
     out: list[tuple] = []
 
     def place(mid, b0, b1, v, block):
         m = media.get(mid)
         trim = None
+        last = out[-1][0] if out else (prev[-1] if prev else None)
         if m and m.get("kind") == "clip":
             clip_len = float(m.get("duration") or 8)
-            pos = cursor.get(mid, 0.0)
+            jump = _scene_left(m, b1 - b0, shown[mid]) if mid in shown and mid != last else None
+            pos = jump if jump is not None else cursor.get(mid, 0.0)
             if pos + (b1 - b0) > clip_len + 0.05:
                 pos = 0.0  # the footage is used up and nothing new is left: start it again
             trim = _clean_trim(m, clip_len, b1 - b0, min(pos, max(0.0, clip_len - (b1 - b0))))
             cursor[mid] = round(trim + (b1 - b0), 3)
-        last = out[-1][0] if out else (prev[-1] if prev else None)
+            shown.setdefault(mid, []).append((trim, trim + (b1 - b0)))
         if mid != last:
             uses[mid] = uses.get(mid, 0) + 1
         out.append((mid, b0, b1, v, block, trim))
@@ -445,7 +467,10 @@ def _vary(plan: list[tuple], media: dict, text: str, prev: list[str], uses: dict
             out.append((mid, b0, b1, v, block, None))
             continue
         if m["kind"] == "clip":
-            fresh = cursor.get(mid, 0.0) + need <= float(m.get("duration") or 8) + 0.05
+            if mid in shown and mid != last:   # coming back after other items: only with a new camera scene
+                fresh = _scene_left(m, need, shown[mid]) is not None
+            else:
+                fresh = cursor.get(mid, 0.0) + need <= float(m.get("duration") or 8) + 0.05
         else:
             fresh = uses.get(mid, 0) == 0
         if fresh:
@@ -454,8 +479,9 @@ def _vary(plan: list[tuple], media: dict, text: str, prev: list[str], uses: dict
         recent = {x[0] for x in out[-2:]} | set(prev[-2:]) | {mid}
         # the first shot of a block is the planner's pick for these words: swap it only for a relevant item;
         # the extra shots a long stretch is split into may take any unused item of the story
-        alt = _alternate(media, text, recent, uses, max_uses, cursor, need, relevant_only=v == 0) or \
-            (_alternate(media, text, recent, uses, max_uses, cursor, need, relevant_only=False) if v else None)
+        alt = _alternate(media, text, recent, uses, max_uses, cursor, need, relevant_only=v == 0, shown=shown) or \
+            (_alternate(media, text, recent, uses, max_uses, cursor, need, relevant_only=False, shown=shown)
+             if v else None)
         if alt:
             place(alt, b0, b1, 0, 1)
             continue
@@ -551,15 +577,177 @@ def cue_bounds(g: dict, i: int, ws: list[dict], start: float, end: float) -> lis
             (times[j + 1][1] if j + 1 < len(times) else end) - t > 0.3]
 
 
+def _ensure_masks(story: Story, media: dict) -> None:
+    """Burned-in text boxes for clips analysed before text masks existed (stories re-run from a later stage)."""
+    if not load_settings().get("render.blur_source_text", True):
+        return
+    from .media_analysis import TEXT_MASKS_V, text_masks
+    todo = [m for m in media.values() if m.get("kind") == "clip" and m.get("masks_v") != TEXT_MASKS_V
+            and not m.get("blocked") and story.p(m["path"]).exists()]
+    if not todo:
+        return
+    for m in todo:
+        try:
+            m["masks"] = text_masks(story.p(m["path"]))
+        except Exception:  # noqa: BLE001 - an enhancement, never a blocker
+            m["masks"] = []
+        m["masks_v"] = TEXT_MASKS_V
+    idx = read_json(story.p("media_index.json"), []) or []
+    for row in idx:
+        if row.get("id") in media and "masks" in media[row["id"]]:
+            row["masks"] = media[row["id"]]["masks"]
+            row["masks_v"] = media[row["id"]].get("masks_v")
+    write_json(story.p("media_index.json"), idx)
+
+
+def _picture_fx(sh: dict, m: dict | None, s) -> None:
+    """Effects the template applies to the picture (@remotion/effects): the source's own burned-in text blurred
+    (subtitles, graphics, name straps that would compete with ours) and a lift for dark items. Charts and
+    screenshots keep their text: it is what they show."""
+    if not m:
+        return
+    shows_text = m.get("graphic") or (m.get("check") or {}).get("category") in ("chart", "screenshot", "document")
+    if sh.get("kind") == "video" and m.get("masks") and not shows_text and s.get("render.blur_source_text", True):
+        t0 = float(sh.get("trim") or 0)
+        t1 = t0 + float(sh["end"] - sh["start"]) + 0.5
+        ms = [mk for mk in m["masks"] if sh.get("loop") or (mk["from"] < t1 and t0 < mk["to"])]
+        if ms:
+            sh["masks"] = ms
+    lu = m.get("luma")
+    below = float(s.get("render.lift_below", 90))
+    if lu is not None and float(lu) < below and not shows_text:
+        # p90 brightness under `below`: brighten towards ~150 by at most 1.5 stops, and open the shadows
+        sh["grade"] = {"exposure": round(min(1.5, max(0.2, math.log2(150 / max(20.0, float(lu))))), 2),
+                       "shadows": 0.3}
+
+
+def _labels(g: dict, i: int, blocks: list[tuple], shots: list[dict], media: dict, event) -> list[str]:
+    """Lower thirds the director asked for (video.json shot "label"): shown while that item is on screen (the
+    timeline may have swapped part of the block for another item: the label stops where its item does). Old
+    footage gets "File"."""
+    from .gates import is_stale
+    from .video import LABEL_MIN_S
+    warns = []
+    cues = g.get("cues") or []
+    for k, cue in enumerate(cues):
+        lb = cue.get("label")
+        if not lb:
+            continue
+        nth = sum(1 for c in cues[:k] if c["media"] == cue["media"])
+        same = [b for b in blocks if b[0] == cue["media"]]
+        if nth >= len(same):
+            continue
+        mid, b0, b1 = same[nth]
+        run = [sh for sh in shots if sh["seg"] == i and b0 - 0.01 <= sh["start"] < b1 - 0.01]
+        keep = []
+        for sh in run:
+            if sh.get("media") != mid:
+                break
+            keep.append(sh)
+        if not keep:
+            continue
+        at, until = keep[0]["start"] + 0.15, keep[-1]["end"] - 0.1
+        if until - at < LABEL_MIN_S - 0.25:
+            warns.append(f"segment {i + 1}: label for {mid} dropped: the item is on screen under {LABEL_MIN_S:.1f} s")
+            continue
+        m = media.get(mid) or {}
+        stale = is_stale(m, event)
+        kind = "image" if m.get("kind") == "image" else "video"
+        if lb.get("name"):
+            sub = str(lb.get("role") or "").strip()
+            if stale:
+                sub = f"{sub} · File" if sub else "File"
+            label = {"kind": "person", "title": str(lb["name"]).strip(), "sub": sub}
+        else:
+            sub = str(lb.get("detail") or "").strip()
+            if stale:
+                sub = f"{sub} · File" if sub else ("File photo" if kind == "image" else "File footage")
+            label = {"kind": "place", "title": str(lb["place"]).strip(), "sub": sub}
+        keep[0]["label"] = {**label, "at": round(at, 3), "until": round(until, 3)}
+    return warns
+
+
+def _file_tags(shots: list[dict], script: dict, media: dict, event) -> None:
+    """Archive footage (uploaded before the event, or called stale/FILE by the checker) under a line that describes
+    the event gets a small "File footage" / "File photo" lower third the first time it is shown, unless the
+    director labelled it (a person/place label then says "File" itself). News channels do the same: the picture
+    is honest about not being the event."""
+    from .gates import is_stale
+    from .video import LABEL_MIN_S
+    segs = script.get("segments") or []
+    roles = [g.get("role") for g in segs]
+    hook_i = roles.index("hook") if "hook" in roles else 0
+    hook_facts = set((segs[hook_i].get("facts") or []) if segs else [])
+    event_segs = {hook_i} | {i for i, g in enumerate(segs) if hook_facts & set(g.get("facts") or [])}
+    tagged: set[str] = set()
+    k = 0
+    while k < len(shots):
+        run = [shots[k]]
+        while k + len(run) < len(shots) and shots[k + len(run)].get("media") == run[0].get("media"):
+            run.append(shots[k + len(run)])
+        k += len(run)
+        sh, mid = run[0], run[0].get("media")
+        m = media.get(mid)
+        if not m or sh.get("kind") not in ("image", "video") or mid in tagged or sh["seg"] not in event_segs:
+            continue
+        if not (m.get("file_only") or is_stale(m, event)) or any(x.get("label") for x in run):
+            continue
+        at, until = run[0]["start"] + 0.15, run[-1]["end"] - 0.1
+        if until - at < LABEL_MIN_S - 0.25:
+            continue
+        sh["label"] = {"kind": "tag", "title": "File photo" if m.get("kind") == "image" else "File footage",
+                       "sub": "", "at": round(at, 3), "until": round(until, 3)}
+        tagged.add(mid)
+
+
+def _merge_maps(shots: list[dict], script: dict, ws: list[dict], story: Story, warnings: list[str]) -> list[dict]:
+    """Back-to-back map shots (one per segment) become one map shot whose camera moves between the segments'
+    places; the places pop in when they are spoken."""
+    from . import maps
+    out: list[dict] = []
+    k = 0
+    while k < len(shots):
+        if shots[k].get("kind") != "map":
+            out.append(shots[k])
+            k += 1
+            continue
+        group = [shots[k]]
+        while k + len(group) < len(shots) and shots[k + len(group)].get("kind") == "map":
+            group.append(shots[k + len(group)])
+        k += len(group)
+        parts = []
+        for sh in group:
+            g = script["segments"][sh["seg"]]
+            mp = g.get("map") or {}
+            times = {}
+            for j, p in enumerate(mp.get("places") or []):
+                t = anchor_time(ws, sh["seg"], p.get("anchor") or p.get("name"), sh["start"] + 0.3)
+                times[j] = min(sh["end"] - 0.3, max(sh["start"] + 0.1, t))
+            parts.append({"start": sh["start"], "end": sh["end"], "map": mp, "times": times})
+        try:
+            spec = maps.build(parts, story.dir)
+        except Exception as e:  # noqa: BLE001 - no network and nothing cached: a plain card instead
+            spec = {"cams": []}
+            warnings.append(f"map could not be built ({str(e)[:80]})")
+        first = group[0]
+        merged = {**first, "end": group[-1]["end"], "map": spec}
+        if not spec.get("cams"):
+            warnings.append("map: none of its places could be found; showing a plain card")
+            merged.update(kind="card", media="card", map=None)
+        out.append(merged)
+    return out
+
+
 def build_timeline(story: Story) -> dict:
     s = load_settings()
     fps = int(s.get("render.fps", 30))
-    from .video import apply_video, cards_enabled
+    from .video import apply_video, cards_enabled, labels_enabled, plan_context
     script = apply_video(read_json(story.p("script.json")), read_json(story.p("video.json"), None),
                          cards_enabled(story))
     voice = read_json(story.p("audio", "words.json"))
     dossier = read_json(story.p("dossier.json"), {}) or {}
     media = {m["id"]: m for m in read_json(story.p("media_index.json"), []) or []}
+    _ensure_masks(story, media)
     run = read_json(story.run_dir / "run.json", {}) or {}
     theme = story_theme(story.spec)
     ws = voice["words"]
@@ -579,6 +767,7 @@ def build_timeline(story: Story) -> dict:
     segments, shots, warnings = [], [], []
     uses: dict[str, int] = {}
     clip_pos: dict[str, float] = {}  # seconds of each clip already on screen: later shots continue from there
+    clip_shown: dict[str, list] = {}  # (from, to) seconds of each clip on screen: a clip returns only with a new scene
     for i, g in enumerate(script["segments"]):
         start = seg_starts[i]
         end = seg_starts[i + 1] if i + 1 < len(seg_starts) else narration_end + 0.2
@@ -588,7 +777,8 @@ def build_timeline(story: Story) -> dict:
         if cue_blocks:  # say/show scripts: cut to each item when the narration names it
             plan = []
             for mid, b0, b1 in cue_blocks:
-                n = max(1, math.ceil((b1 - b0) / max_shot))
+                # a map is one continuous shot (its camera moves and places pop in), never split
+                n = 1 if mid == "map" else max(1, math.ceil((b1 - b0) / max_shot))
                 plan += [(mid, b0 + (b1 - b0) * j / n, b0 + (b1 - b0) * (j + 1) / n, j, n) for j in range(n)]
         else:
             k = max(len(ids), math.ceil(max(end - start, 0.1) / max_shot))
@@ -600,8 +790,13 @@ def build_timeline(story: Story) -> dict:
         plan = _vary(plan, media, f"{g.get('onscreen', '')} {g['text']}", [sh["media"] for sh in shots], uses,
                      max_uses=int(s.get("render.max_photo_uses", 1)),
                      max_still=min(float(s.get("render.max_still_s", 4.0)), float(s.get("render.qc_max_shot_s", 4.0))),
-                     cursor=clip_pos)
+                     cursor=clip_pos, shown=clip_shown)
         for j, (mid, b0, b1, v, block, trim) in enumerate(plan):
+            into = (g.get("transition") or "fade") if j == 0 and i > 0 else ("cut" if j else "none")
+            if mid == "map":
+                shots.append({"kind": "map", "src": None, "credit": "", "media": "map", "map": None,
+                              "start": round(b0, 3), "end": round(b1, 3), "seg": i, "transition": into})
+                continue
             sh = _variant(media.get(mid) if mid != "card" else None, v, len(shots), b1 - b0, block,
                           cap=float(s.get("render.max_upscale", 2.5)),
                           contain_at=float(s.get("render.contain_upscale", 3.2)),
@@ -611,15 +806,19 @@ def build_timeline(story: Story) -> dict:
                 sh["compact"] = True  # keep the whole chart above the stat card
                 if sh.get("view"):
                     sh["view"] = list(COMPACT_VIEW)
-            sh.update({"start": round(b0, 3), "end": round(b1, 3), "seg": i, "media": mid,
-                       "transition": "fade" if j == 0 and i > 0 else ("cut" if j else "none")})
+            sh.update({"start": round(b0, 3), "end": round(b1, 3), "seg": i, "media": mid, "transition": into})
+            _picture_fx(sh, media.get(mid), s)
             for z in sh.pop("faceWarnings", []):
                 warnings.append(f"segment {i + 1} shot {j + 1} ({mid}): a face may sit under the {z}")
             shots.append(sh)
+        if labels_enabled():
+            warnings += _labels(g, i, cue_blocks or [], shots, media, plan_context(story)["event"])
         seg = {"role": g["role"], "start": round(start, 3), "end": round(end, 3),
                "onscreen": g.get("onscreen", "").replace('"', "").replace("\u201c", "").replace("\u201d", ""),
                "text": g["text"]}
         seg["onscreenPlain"] = g.get("onscreen_plain") or plain_case(seg["onscreen"], " ".join(x["text"] for x in script["segments"]))
+        if g.get("highlight"):
+            seg["highlight"] = str(g["highlight"])
         if isinstance(g.get("stat"), dict):
             seg["stat"] = {"value": str(g["stat"].get("value", "")), "label": str(g["stat"].get("label", "")),
                            "direction": g["stat"].get("direction", "none"),
@@ -629,6 +828,9 @@ def build_timeline(story: Story) -> dict:
                 seg["stat"]["top"] = stat_lo  # faces sit where the stat card goes: put it lower
         segments.append(seg)
     shots[-1]["end"] = round(total, 3)  # the last shot runs on under the closing card
+    shots = _merge_maps(shots, script, ws, story, warnings)
+    if labels_enabled() and s.get("video.file_tags", True):
+        _file_tags(shots, script, media, plan_context(story)["event"])
     seg_bounds = [(sg["start"], sg["end"]) for sg in segments]
     visuals = resolve_visuals(script, ws, seg_bounds, narration_end)
 

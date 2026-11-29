@@ -143,7 +143,7 @@ def strength(m: dict | None, markets: bool = False) -> float:
 
 def event_fit(m: dict, event: date | None, markets: bool = False) -> bool:
     """May sit under a line that describes the event itself."""
-    return not m.get("blocked") and not is_stale(m, event) and (markets or not is_generic(m))
+    return not m.get("blocked") and not m.get("file_only") and not is_stale(m, event) and (markets or not is_generic(m))
 
 
 def hook_fit(m: dict, event: date | None, markets: bool = False) -> bool:
@@ -323,6 +323,8 @@ def evaluate(plan: list[dict], info: dict[str, dict], segs: list[dict], dossier:
     first = shots[0]
     m0 = info.get(first["media"]) if first["media"] != "card" else None
     why, certain = weak(m0, markets)
+    if first["media"] == "map":  # refused by the video check directly ("opens on the map")
+        why = None
     if why and not (m0 or {}).get("graphic"):  # graphics: refused by the script/video checks and QC directly
         better = sorted((k for k, m in usable.items() if hook_fit(m, event, markets)),
                         key=lambda k: -strength(usable[k], markets))
@@ -362,6 +364,12 @@ def evaluate(plan: list[dict], info: dict[str, dict], segs: list[dict], dossier:
         if not m or i not in event_segs:
             continue
         g = segs[i] if i < len(segs) else {}
+        if m.get("file_only") and i == hook_i:
+            fits = [k for k, x in usable.items() if event_fit(x, event, markets)]
+            add("file", "fix" if fits else "warn",
+                f"segment {i + 1} ({g.get('role')}): {p['media']} is archive/file footage (the checker's note); "
+                "never under the hook" + (f": use {_ids(fits, 3)}" if fits else ""))
+            continue
         tag = f"segment {i + 1} ({g.get('role')})"
         if is_stale(m, event) and not is_generic(m) and relevance(m) != "related":
             d = days_after(m, event)
@@ -423,9 +431,14 @@ def evaluate(plan: list[dict], info: dict[str, dict], segs: list[dict], dossier:
         m = usable[k]
         if m.get("kind") == "clip":
             clip_len = float(m.get("duration") or 0)
+            from .media import clip_scenes
+            scenes = len(clip_scenes(m)) or 1
             if clip_len and secs.get(k, 0.0) > clip_len + 0.5:
                 add("repeat", "warn", f"{k} is a {clip_len:.0f}s clip on screen for {secs[k]:.0f}s, so some of its "
                     f"footage plays twice{hint}")
+            elif n > scenes:
+                add("repeat", "warn", f"{k} has {scenes} camera scene(s) but comes back {n} times: the same scene "
+                    f"again reads as the same video{hint}")
         elif n > 1:
             add("repeat", "warn", f"{k} is shown {n} times{hint}")
     for k in secs:
@@ -470,6 +483,8 @@ def shot_upscale(sh: dict, m: dict) -> float:
 def malformed(sh: dict) -> str | None:
     if sh.get("kind") == "card" or (sh.get("media") or "card") == "card":
         return None
+    if sh.get("kind") == "map":
+        return None if (sh.get("map") or {}).get("cams") else "is a map without a camera (no places found)"
     if not sh.get("src"):
         return "has no source file"
     if float(sh.get("end", 0)) <= float(sh.get("start", 0)):
@@ -510,7 +525,7 @@ def framing(tl: dict, info: dict[str, dict]) -> tuple[list[tuple[str, str, str]]
         if bad:
             out.append(("malformed", "defect", f"{tag} {bad}"))
             continue
-        if sh.get("kind") == "card" or mid == "card":
+        if sh.get("kind") in ("card", "map") or mid == "card":
             continue
         m = info.get(mid)
         if not m:
@@ -558,7 +573,7 @@ def framing(tl: dict, info: dict[str, dict]) -> tuple[list[tuple[str, str, str]]
     if narr and boxed / narr > float(cfg("max_boxed_share")):
         out.append(("boxed", "warn", f"{boxed / narr:.0%} of the reel shows boxed (contain/split-screen) pictures; "
                     f"keep it under {float(cfg('max_boxed_share')):.0%} with full-frame photos/clips"))
-    first = next((sh for sh in shots if sh.get("kind") != "card"), None)
+    first = next((sh for sh in shots if sh.get("kind") not in ("card", "map")), None)
     if first is not None and shots and first is shots[0] and first.get("fit") == "contain":
         out.append(("hook_boxed", "warn", "the opening shot is boxed (shown whole over a blurred copy); a "
                     "full-frame picture hooks better"))

@@ -16,15 +16,40 @@ export type Panel = {cam: [number, number]; zoom: number};
  *   colour `bg` (product shots).
  * - stack: two cover views of 1080x960 (top/bottom), one per entry of `panels`.
  */
+/** Map shot camera key: from `at` (reel seconds) it eases over `dur` s to frame `bounds` [west, south, east, north]
+ * between the headline and the captions, then zooms in by `drift` zoom levels per second. */
+export type MapCam = {at: number; dur?: number; bounds: [number, number, number, number]; drift?: number};
+/** A place marker ([lng, lat]) that pops in at `at`; `accent` colours the dot, `side` puts the label left/right. */
+export type MapPlace = {name: string; lnglat: [number, number]; at: number; accent?: boolean; side?: 'left' | 'right';
+  until?: number};
+/** A route drawn from its first to its last point between `from` and `to` (reel seconds). */
+export type MapLine = {coords: [number, number][]; from: number; to: number; color?: 'accent' | 'white'; width?: number};
+export type MapTag = {text: string; lnglat: [number, number]; at: number; accent?: boolean; dx?: number; dy?: number};
+/** hideStates: state borders off (the frame reaches disputed areas); country borders are never drawn. */
+export type MapSpec = {style?: string; cams: MapCam[]; places: MapPlace[]; lines: MapLine[]; tags?: MapTag[];
+  note?: string; hideStates?: boolean};
+
+/** Burned-in source text to blur: `box` [x0, y0, x1, y1] in source fractions, `from`/`to` in source seconds. */
+export type Mask = {from: number; to: number; box: Box};
+/** Lift for a dark item (@remotion/effects colorCorrection): exposure in stops, shadows -1..1. */
+export type Grade = {exposure: number; shadows: number};
+/** Lower third (remotion Elements): a person (name + role), a place (+ detail) or a bare tag ("File footage"),
+ * from `at` to `until` (reel s). */
+export type Label = {kind: 'person' | 'place' | 'tag'; title: string; sub?: string; at: number; until: number};
+
 export type Shot = {
-  kind: 'image' | 'video' | 'card';
+  kind: 'image' | 'video' | 'card' | 'map';
+  map?: MapSpec;
+  masks?: Mask[];
+  grade?: Grade;
+  label?: Label;
   src: string | null;
   credit: string;
   start: number;
   end: number;
   seg: number;
   media?: string;
-  transition: 'none' | 'cut' | 'fade';
+  transition: 'none' | 'cut' | 'fade' | 'slide' | 'wipe';
   fit?: 'cover' | 'contain' | 'stack';
   pos?: [number, number];
   origin?: [number, number];
@@ -54,6 +79,8 @@ export type Segment = {
   end: number;
   onscreen: string;
   onscreenPlain?: string;
+  /** words of the headline to underline (rough-notation), drawn in after the headline appears */
+  highlight?: string;
   text: string;
   stat?: Stat;
 };

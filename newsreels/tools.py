@@ -11,6 +11,7 @@
   nr check-script                      (scriptwriter) validate script.json
   nr narration                         (director) the voiced script with word timings
   nr check-video                       (director) validate video.json
+  nr geocode "<place, region, country>"  (director) where a map place query lands (OpenStreetMap)
   nr check-delivery                    (voice director) validate audio/delivery.draft.json
 
 Media agent (footage beyond the subject's own channel; files go to media/extra/, ids x01 ...):
@@ -21,6 +22,7 @@ Media agent (footage beyond the subject's own channel; files go to media/extra/,
   nr clip <url> --start 95 --len 10 --shot "..." --why "..." [--origin ...] [--official] [--generic] [--credit ...]
   nr page-media <url>                  videos (YouTube, X, mp4) and photos with credits on a page
   nr add-photo <image url> --page <url> --shot "..." --why "..." [--credit PTI] [--origin ...] [--generic]
+  nr commons "<person, place or thing>" [--n 12]   free-licence full-size photos on Wikimedia Commons + a sheet
   nr extra | nr extra-drop <id> --why "..."
   nr upgrade-photos                    swap small photos for verified bigger renditions (same picture)
 Media checker:
@@ -133,14 +135,25 @@ def cmd_media(a):
         q = m.get("quality") or {}
         if q.get("tier") in ("low", "poor"):
             row["low_res"] = q.get("why") or q.get("size")  # soft full-screen: not for the hook if sharper fits
+        if m.get("kind") == "clip":
+            from .media import clip_scenes
+            row["scenes"] = [[a, b] for a, b in clip_scenes(m)]  # camera scenes (seconds); one shot each
+        if m.get("masks"):
+            row["text_blurred"] = True  # the source's own subtitles/graphics are blurred in the reel automatically
+        if m.get("file_only"):
+            row["file_footage"] = True  # archive footage: context lines, never the hook (tagged "File" on screen)
         out.append(row)
     from .media import shot_units
     fresh = [m for m in items if not m.get("blocked") and not m.get("run_reuse")]
     emit({"media": out, "shot_units": shot_units(fresh),
           "note": "use these ids in script.json 'media' (a list of 1-3 per segment, in order); 'card' = text "
-                  "card. Every photo should appear in ONE segment only and every clip should be used for "
-                  "different seconds each time (the timeline continues a clip where it stopped), so the reel never "
-                  "shows the same picture twice; `shot_units` = how many different ~3 s shots this media can fill. "
+                  "card. Every photo should appear in ONE segment only; a clip may come back in another segment "
+                  "only for a camera scene not shown yet (`scenes`: one shot each; more seconds of the same scene "
+                  "read as the same video), so the reel never shows the same picture twice; `shot_units` = how "
+                  "many different shots this media can fill - when it is fewer than the reel's ~12 shots, cover "
+                  "a stretch with a map, a stat or a text card instead of repeating an item. "
+                  "text_blurred = the item's burned-in subtitles/graphics are blurred automatically (usable). "
+                  "file_footage = archive footage: context lines only, never the hook. "
                   "Reuse an item only when nothing unused fits. Items with graphic=true are screenshots/charts: "
                   "not for the hook. `shows` = how well it "
                   "matches the story (exact = the event itself) and what it is; prefer exact items for the hook "
@@ -214,6 +227,15 @@ def cmd_add_photo(a):
           "note": "look at it; if it is wrong, watermarked or a collage: `nr extra-drop <id> --why ...`"})
 
 
+def cmd_commons(a):
+    from . import footage
+    try:
+        st = _story()
+    except (Exception, SystemExit):  # noqa: BLE001 - also usable outside a story (no contact sheet then)
+        st = None
+    emit(footage.commons_search(st, a.query, n=a.n))
+
+
 def cmd_upgrade_photos(a):
     from .media_quality import upgrade_story_photos
     emit(upgrade_story_photos(_story(), log=lambda m: print(m, file=sys.stderr)))
@@ -270,6 +292,19 @@ def cmd_check_video(a):
     sys.exit(0 if not errs else 1)
 
 
+def cmd_geocode(a):
+    from .maps import geocode
+    try:
+        st = story_from_env_or_cwd()
+        where = st.dir
+    except (Exception, SystemExit):  # noqa: BLE001 - also usable outside a story
+        where = None
+    hit = geocode(a.query, where)
+    emit({"query": a.query, "found": bool(hit), **({"lng": hit["lnglat"][0], "lat": hit["lnglat"][1],
+                                                     "name": hit["name"]} if hit else {})})
+    sys.exit(0 if hit else 1)
+
+
 def cmd_check_delivery(a):
     from .delivery import DRAFT, read_draft
     st = story_from_env_or_cwd()
@@ -313,6 +348,9 @@ def main(argv=None):
     sp.add_parser("check-script").set_defaults(fn=cmd_check_script)
     sp.add_parser("narration").set_defaults(fn=cmd_narration)
     sp.add_parser("check-video").set_defaults(fn=cmd_check_video)
+    p = sp.add_parser("geocode")
+    p.add_argument("query")
+    p.set_defaults(fn=cmd_geocode)
     sp.add_parser("check-delivery").set_defaults(fn=cmd_check_delivery)
     p = sp.add_parser("yt-search")
     p.add_argument("query")
@@ -340,7 +378,7 @@ def main(argv=None):
     p.add_argument("--len", type=float, default=10)
     p.add_argument("--shot", required=True)
     p.add_argument("--why", required=True)
-    p.add_argument("--origin", choices=["official", "wire", "news", "social", "creator", "fan", "web"])
+    p.add_argument("--origin", choices=["official", "wire", "news", "social", "creator", "fan", "web", "commons"])
     p.add_argument("--official", action="store_true", help="the subject's or organiser's own channel/page")
     p.add_argument("--generic", action="store_true", help="on-topic b-roll, not the event itself")
     p.add_argument("--credit")
@@ -354,12 +392,16 @@ def main(argv=None):
     p.add_argument("--shot", required=True)
     p.add_argument("--why", required=True)
     p.add_argument("--credit")
-    p.add_argument("--origin", choices=["official", "wire", "news", "social", "creator", "fan", "web"])
+    p.add_argument("--origin", choices=["official", "wire", "news", "social", "creator", "fan", "web", "commons"])
     p.add_argument("--official", action="store_true")
     p.add_argument("--generic", action="store_true")
     p.set_defaults(fn=cmd_add_photo)
     sp.add_parser("extra").set_defaults(fn=cmd_extra)
     sp.add_parser("upgrade-photos").set_defaults(fn=cmd_upgrade_photos)
+    p = sp.add_parser("commons")
+    p.add_argument("query")
+    p.add_argument("--n", type=int, default=12)
+    p.set_defaults(fn=cmd_commons)
     p = sp.add_parser("extra-drop")
     p.add_argument("id")
     p.add_argument("--why", required=True)
